@@ -89,6 +89,14 @@ public class SecurityConfig {
                                 "/login/oauth2/**"
                         ).permitAll()
 
+                        .requestMatchers(HttpMethod.GET, "/kitchen/schedule").hasRole("KITCHEN")
+
+                        .requestMatchers(
+                                HttpMethod.POST, "/kitchen/orders/*/items/*/executions",
+                                "/kitchen/orders/*/items/*/executions/**")
+                        .hasRole("KITCHEN")
+
+
                         .anyRequest().authenticated()
                 )
 

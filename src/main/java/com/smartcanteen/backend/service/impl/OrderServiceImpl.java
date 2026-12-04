@@ -30,6 +30,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import com.smartcanteen.backend.service.scheduling.TaskExecutionService;
 
 import com.smartcanteen.backend.entity.KitchenResourceType;
 
@@ -60,6 +61,7 @@ public class OrderServiceImpl implements OrderService {
     private final ResourceBottleneckService resourceBottleneckService;
     private final ResourceAwareSchedulingService resourceAwareSchedulingService;
     private final ResourceTimelineSchedulingService resourceTimelineSchedulingService;
+    private final TaskExecutionService taskExecutionService;
 
     private record ValidatedOrderLine(FoodItem foodItem, int quantity) {}
 
@@ -88,7 +90,7 @@ public class OrderServiceImpl implements OrderService {
     @Transactional
     public OrderResponseDTO approvePayment(Long orderId) {
 
-        Order order = orderRepository.findById(orderId)
+        Order order = findOrderForStatusChange(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found"));
 
         if (order.getStatus() != OrderStatus.PAYMENT_PENDING) {
@@ -125,6 +127,16 @@ public class OrderServiceImpl implements OrderService {
         log.info("Payment approved for orderId: {}", orderId);
 
         return response;
+    }
+
+    private Optional<Order> findOrderForStatusChange(Long orderId) {
+
+        if (taskExecutionService.isEnabled()) {
+
+            return orderRepository.findByIdForUpdate(orderId);
+        }
+
+        return orderRepository.findById(orderId);
     }
 
     @Override
@@ -466,7 +478,7 @@ public class OrderServiceImpl implements OrderService {
 
         log.info("Rejecting order: {}", orderId);
 
-        Order order = orderRepository.findById(orderId)
+        Order order = findOrderForStatusChange(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found"));
 
         //  ROLE CHECK
@@ -485,6 +497,14 @@ public class OrderServiceImpl implements OrderService {
 
 
         validateStatusTransition(order.getStatus(), OrderStatus.CANCELLED,resolveFulfillmentType(order));
+
+        if (taskExecutionService.isEnabled()) {
+
+            taskExecutionService.abandonOnPreparationExit(
+                    order,
+                    OrderStatus.CANCELLED
+            );
+        }
 
         order.setStatus(OrderStatus.CANCELLED);
 
@@ -959,13 +979,14 @@ public class OrderServiceImpl implements OrderService {
     public OrderResponseDTO updateOrderStatus(Long orderId,
                                               OrderStatus newStatus) {
 
-
         log.info("Updating order {} to status {}", orderId, newStatus);
 
-        Order order = orderRepository.findById(orderId)
+        Order order = findOrderForStatusChange(orderId)
                 .orElseThrow(() -> {
                     log.error("Order not found: {}", orderId);
-                    return new OrderNotFoundException("Order not found with id: " + orderId);
+                    return new OrderNotFoundException(
+                            "Order not found with id: " + orderId
+                    );
                 });
 
         if (newStatus == OrderStatus.READY) {
@@ -974,15 +995,17 @@ public class OrderServiceImpl implements OrderService {
             order.setPickupExpiry(nowUtc.plusMinutes(45));
         }
 
-
-        //  AUTH CHECK
+        // AUTH CHECK
         if (SecurityUtils.getCurrentUserRole() == null) {
             throw new IllegalStateException("User not authenticated");
         }
 
-        log.info("User role {} attempting status update", SecurityUtils.getCurrentUserRole());
+        log.info(
+                "User role {} attempting status update",
+                SecurityUtils.getCurrentUserRole()
+        );
 
-        //  ROLE-BASED VALIDATION
+        // ROLE-BASED VALIDATION
         if (SecurityUtils.isKitchen()) {
 
             if (newStatus != OrderStatus.PREPARING &&
@@ -997,29 +1020,50 @@ public class OrderServiceImpl implements OrderService {
         } else if (SecurityUtils.isManager()) {
 
             if (newStatus != OrderStatus.COMPLETED) {
-                throw new IllegalStateException("Manager can only mark orders as COMPLETED");
+                throw new IllegalStateException(
+                        "Manager can only mark orders as COMPLETED"
+                );
             }
 
             if (order.getStatus() != OrderStatus.READY) {
-                throw new IllegalStateException("Only READY orders can be completed");
+                throw new IllegalStateException(
+                        "Only READY orders can be completed"
+                );
             }
 
         } else {
-            throw new IllegalStateException("Unauthorized role for updating order");
+            throw new IllegalStateException(
+                    "Unauthorized role for updating order"
+            );
         }
 
-        //  EXISTING VALIDATION
-        validateStatusTransition(order.getStatus(), newStatus,resolveFulfillmentType(order));
+        // EXISTING VALIDATION
+        validateStatusTransition(
+                order.getStatus(),
+                newStatus,
+                resolveFulfillmentType(order)
+        );
+
+        // TASK EXECUTION LIFECYCLE INTEGRATION
+        if (taskExecutionService.isEnabled()) {
+            taskExecutionService.abandonOnPreparationExit(
+                    order,
+                    newStatus
+            );
+        }
 
         order.setStatus(newStatus);
+
         Order saved = orderRepository.save(order);
 
         log.info("Order {} status updated to {}", orderId, newStatus);
 
         OrderResponseDTO response = OrderMapper.toDTO(saved);
 
-        //  EVENT
-        eventPublisher.publishEvent(new OrderStatusUpdatedEvent(response));
+        // EVENT
+        eventPublisher.publishEvent(
+                new OrderStatusUpdatedEvent(response)
+        );
 
         return response;
     }
@@ -1090,7 +1134,7 @@ public class OrderServiceImpl implements OrderService {
 
         log.info("Cancelling order: {}", orderId);
 
-        Order order = orderRepository.findById(orderId)
+        Order order = findOrderForStatusChange(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found"));
 
         String email = SecurityUtils.getCurrentUserEmail();
@@ -1121,6 +1165,14 @@ public class OrderServiceImpl implements OrderService {
                 OrderStatus.CANCELLED,
                 resolveFulfillmentType(order)
         );
+
+        if (taskExecutionService.isEnabled()) {
+
+            taskExecutionService.abandonOnPreparationExit(
+                    order,
+                    OrderStatus.CANCELLED
+            );
+        }
 
         order.setStatus(OrderStatus.CANCELLED);
 

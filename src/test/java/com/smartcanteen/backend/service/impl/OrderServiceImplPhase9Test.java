@@ -33,11 +33,7 @@ import com.smartcanteen.backend.service.CanteenService;
 import com.smartcanteen.backend.service.CartService;
 import com.smartcanteen.backend.service.PriorityService;
 import com.smartcanteen.backend.service.RoutingService;
-import com.smartcanteen.backend.service.scheduling.KitchenTaskDecompositionService;
-import com.smartcanteen.backend.service.scheduling.ResourceAwareSchedulingService;
-import com.smartcanteen.backend.service.scheduling.ResourceBottleneckService;
-import com.smartcanteen.backend.service.scheduling.ResourceTimelineSchedulingService;
-import com.smartcanteen.backend.service.scheduling.ResourceWorkloadService;
+import com.smartcanteen.backend.service.scheduling.*;
 import com.smartcanteen.backend.service.scheduling.impl.KitchenTaskDecompositionServiceImpl;
 import com.smartcanteen.backend.service.scheduling.impl.ResourceAwareSchedulingServiceImpl;
 import com.smartcanteen.backend.service.scheduling.impl.ResourceBottleneckServiceImpl;
@@ -657,7 +653,8 @@ class OrderServiceImplPhase9Test {
                 workloadService,
                 bottleneckService,
                 dispatchService,
-                timelineService
+                timelineService,
+                mock(TaskExecutionService.class)
         );
     }
 

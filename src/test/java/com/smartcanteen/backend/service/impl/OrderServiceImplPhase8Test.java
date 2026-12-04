@@ -25,6 +25,7 @@ import com.smartcanteen.backend.service.CanteenService;
 import com.smartcanteen.backend.service.CartService;
 import com.smartcanteen.backend.service.PriorityService;
 import com.smartcanteen.backend.service.RoutingService;
+import com.smartcanteen.backend.service.scheduling.TaskExecutionService;
 import com.smartcanteen.backend.service.scheduling.impl.KitchenTaskDecompositionServiceImpl;
 import com.smartcanteen.backend.service.scheduling.impl.ResourceAwareSchedulingServiceImpl;
 import com.smartcanteen.backend.service.scheduling.impl.ResourceBottleneckServiceImpl;
@@ -81,7 +82,8 @@ class OrderServiceImplPhase8Test {
                 new ResourceWorkloadServiceImpl(30),
                 new ResourceBottleneckServiceImpl(),
                 new ResourceAwareSchedulingServiceImpl(),
-                new ResourceTimelineSchedulingServiceImpl()
+                new ResourceTimelineSchedulingServiceImpl(),
+                mock(TaskExecutionService.class)
         );
     }
 
