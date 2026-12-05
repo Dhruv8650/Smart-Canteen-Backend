@@ -9,11 +9,9 @@ import com.smartcanteen.backend.service.RoutingService;
 import com.smartcanteen.backend.service.impl.OrderServiceImpl;
 import com.smartcanteen.backend.service.scheduling.*;
 import com.smartcanteen.backend.service.scheduling.impl.KitchenTaskDecompositionServiceImpl;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -48,23 +46,15 @@ import static com.smartcanteen.backend.entity.TaskExecutionStatus.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @DataJpaTest(properties = {
-
         "kitchen.task-execution.enabled=true",
-
+        "kitchen.task-execution.adaptive-estimation.enabled=false",
         "spring.datasource.driver-class-name=org.testcontainers.jdbc.ContainerDatabaseDriver",
-
         "spring.datasource.url=jdbc:tc:postgresql:16-alpine:///task_execution",
-
         "spring.datasource.username=test",
-
         "spring.datasource.password=test",
-
         "spring.jpa.hibernate.ddl-auto=update",
-
         "spring.jpa.properties.hibernate.jdbc.time_zone=UTC",
-
         "spring.jpa.show-sql=false",
-
         "spring.sql.init.mode=never"
 })
 @AutoConfigureTestDatabase(
@@ -73,7 +63,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @Import({
         TaskExecutionService.class,
         KitchenTaskDecompositionServiceImpl.class,
-        OrderServiceImpl.class
+        OrderServiceImpl.class,
+        AdaptivePreparationTimeEstimatorService.class,
+        PreparationTimeEstimateService.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class TaskExecutionPersistenceTest {
@@ -105,7 +97,6 @@ class TaskExecutionPersistenceTest {
     @Autowired
     private PlatformTransactionManager transactions;
 
-
     @MockBean
     private CanteenService canteenService;
 
@@ -133,777 +124,439 @@ class TaskExecutionPersistenceTest {
     @MockBean
     private ResourceTimelineSchedulingService resourceTimelineSchedulingService;
 
-
     @Test
     void enforcesGenerationUniquenessAcrossResourcesAndExecutionForeignKeys() {
 
         Fixture fixture = fixture(FulfillmentType.DINE_IN);
 
+        var first = dispatch(fixture, null).execution();
 
-        var first = dispatch(
-                fixture,
-                null
-        ).execution();
+        transition(fixture, first.id(), ABANDONED);
 
-
-        transition(
-                fixture,
-                first.id(),
-                ABANDONED
-        );
-
-
-        var second = dispatch(
-                fixture,
-                first.id()
-        ).execution();
-
-
-        // Generation uniqueness must apply across resources.
+        var second = dispatch(fixture, first.id()).execution();
 
         assertThrows(
                 DataIntegrityViolationException.class,
-
-                () -> jdbc.update("""
+                () -> jdbc.update(
+                        """
                         update kitchen_task_executions
                         set schedule_generation = 1,
                             resource = 'FRYER'
                         where id = ?
-                        """, second.id())
+                        """,
+                        second.id()
+                )
         );
-
-
-        // Invalid order item foreign key.
 
         assertThrows(
                 DataIntegrityViolationException.class,
-
-                () -> jdbc.update("""
+                () -> jdbc.update(
+                        """
                         update kitchen_task_executions
                         set order_item_id = -1
                         where id = ?
-                        """, second.id())
+                        """,
+                        second.id()
+                )
         );
-
-
-        // Invalid food item foreign key.
 
         assertThrows(
                 DataIntegrityViolationException.class,
-
-                () -> jdbc.update("""
+                () -> jdbc.update(
+                        """
                         update kitchen_task_executions
                         set food_item_id = -1
                         where id = ?
-                        """, second.id())
+                        """,
+                        second.id()
+                )
         );
 
-
-        assertEquals(
-                2L,
-                counter(fixture)
-        );
+        assertEquals(2L, counter(fixture));
     }
-
 
     @Test
     void enforcesEstimateUniquenessAndForeignKey() {
 
-        Fixture fixture =
-                fixture(FulfillmentType.DINE_IN);
+        Fixture fixture = fixture(FulfillmentType.DINE_IN);
 
-
-        FoodItem food = foods
-                .findById(fixture.foodId())
+        FoodItem food = foods.findById(fixture.foodId())
                 .orElseThrow();
 
-
-        LocalDateTime now =
-                LocalDateTime.now(ZoneOffset.UTC);
-
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
         var saved = estimates.saveAndFlush(
-
-                new FoodItemResourceEstimate(
-
-                        food,
-
-                        GRILL,
-
-                        200,
-
-                        now
-                )
+                new FoodItemResourceEstimate(food, GRILL, 200, now)
         );
 
-
-        // Duplicate estimate for same food item and resource.
-
         assertThrows(
-
                 DataIntegrityViolationException.class,
-
                 () -> estimates.saveAndFlush(
-
-                        new FoodItemResourceEstimate(
-
-                                food,
-
-                                GRILL,
-
-                                300,
-
-                                now
-                        )
+                        new FoodItemResourceEstimate(food, GRILL, 300, now)
                 )
         );
 
-
-        // Invalid food-item foreign key.
-
         assertThrows(
-
                 DataIntegrityViolationException.class,
-
-                () -> jdbc.update("""
+                () -> jdbc.update(
+                        """
                         update food_item_resource_estimates
                         set food_item_id = -1
                         where id = ?
-                        """, saved.getId())
+                        """,
+                        saved.getId()
+                )
         );
     }
-
 
     @Test
     void rollsBackDispatchWithItsEnclosingTransaction() {
 
-        Fixture fixture =
-                fixture(FulfillmentType.DINE_IN);
-
+        Fixture fixture = fixture(FulfillmentType.DINE_IN);
 
         new TransactionTemplate(transactions)
-
                 .executeWithoutResult(status -> {
 
-                    assertTrue(
-                            dispatch(fixture, null).created()
-                    );
+                    assertTrue(dispatch(fixture, null).created());
 
                     status.setRollbackOnly();
                 });
 
+        assertEquals(0L, counter(fixture));
 
         assertEquals(
-                0L,
-                counter(fixture)
-        );
-
-
-        assertEquals(
-
                 1L,
-
-                dispatch(fixture, null)
-
-                        .execution()
-
-                        .scheduleGeneration()
+                dispatch(fixture, null).execution().scheduleGeneration()
         );
     }
 
-
     @Test
-    void concurrentInitialDispatchCreatesOneAttempt()
-            throws Exception {
+    void concurrentInitialDispatchCreatesOneAttempt() throws Exception {
 
-        Fixture fixture =
-                fixture(FulfillmentType.DINE_IN);
+        Fixture fixture = fixture(FulfillmentType.DINE_IN);
 
-
-        List<TaskExecutionService.DispatchResult> results =
-                race(
-
-                        () -> dispatch(fixture, null),
-
-                        () -> dispatch(fixture, null)
-                );
-
+        List<TaskExecutionService.DispatchResult> results = race(
+                () -> dispatch(fixture, null),
+                () -> dispatch(fixture, null)
+        );
 
         assertEquals(
-
                 1L,
-
                 results.stream()
-
-                        .filter(
-                                TaskExecutionService.DispatchResult::created
-                        )
-
+                        .filter(TaskExecutionService.DispatchResult::created)
                         .count()
         );
 
-
         assertEquals(
-
                 results.get(0).execution().id(),
-
                 results.get(1).execution().id()
         );
 
-
-        assertEquals(
-                1L,
-                counter(fixture)
-        );
+        assertEquals(1L, counter(fixture));
     }
 
-
     @Test
-    void concurrentRedispatchCreatesOneSuccessor()
-            throws Exception {
+    void concurrentRedispatchCreatesOneSuccessor() throws Exception {
 
-        Fixture fixture =
-                fixture(FulfillmentType.DINE_IN);
+        Fixture fixture = fixture(FulfillmentType.DINE_IN);
 
+        long initial = dispatch(fixture, null).execution().id();
 
-        long initial = dispatch(
-                fixture,
-                null
-        ).execution().id();
+        transition(fixture, initial, ABANDONED);
 
-
-        transition(
-                fixture,
-                initial,
-                ABANDONED
+        List<TaskExecutionService.DispatchResult> results = race(
+                () -> dispatch(fixture, initial),
+                () -> dispatch(fixture, initial)
         );
 
-
-        List<TaskExecutionService.DispatchResult> results =
-                race(
-
-                        () -> dispatch(fixture, initial),
-
-                        () -> dispatch(fixture, initial)
-                );
-
-
         assertEquals(
-
                 1L,
-
                 results.stream()
-
-                        .filter(
-                                TaskExecutionService.DispatchResult::created
-                        )
-
+                        .filter(TaskExecutionService.DispatchResult::created)
                         .count()
         );
 
-
         assertEquals(
-
                 results.get(0).execution().id(),
-
                 results.get(1).execution().id()
         );
 
-
-        assertEquals(
-
-                2L,
-
-                results.get(0)
-
-                        .execution()
-
-                        .scheduleGeneration()
-        );
-
-
         assertEquals(
                 2L,
-                counter(fixture)
+                results.get(0).execution().scheduleGeneration()
         );
+
+        assertEquals(2L, counter(fixture));
     }
-
 
     @Test
     void completionAndExplicitAbandonmentHaveOneWinner()
             throws Exception {
 
-        Fixture fixture =
-                fixture(FulfillmentType.DINE_IN);
-
+        Fixture fixture = fixture(FulfillmentType.DINE_IN);
 
         long id = start(fixture);
 
-
         List<Boolean> results = race(
-
                 () -> succeedsOrConflicts(
-                        () -> transition(
-                                fixture,
-                                id,
-                                COMPLETED
-                        )
+                        () -> transition(fixture, id, COMPLETED)
                 ),
-
                 () -> succeedsOrConflicts(
-                        () -> transition(
-                                fixture,
-                                id,
-                                ABANDONED
-                        )
+                        () -> transition(fixture, id, ABANDONED)
                 )
         );
 
-
         assertEquals(
-
                 1L,
-
                 results.stream()
-
                         .filter(Boolean::booleanValue)
-
                         .count()
         );
 
-
         assertFinalExecution(
-
                 id,
-
-                results.get(0)
-                        ? COMPLETED
-                        : ABANDONED
+                results.get(0) ? COMPLETED : ABANDONED
         );
     }
-
 
     @ParameterizedTest
     @EnumSource(
             value = OrderStatus.class,
-            names = {
-                    "CANCELLED",
-                    "PACKING",
-                    "READY"
-            }
+            names = {"CANCELLED", "PACKING", "READY"}
     )
     void completionSerializesWithOrderExit(OrderStatus exit)
             throws Exception {
 
         Fixture fixture = fixture(
-
                 exit == OrderStatus.PACKING
-
                         ? FulfillmentType.TAKEAWAY
-
                         : FulfillmentType.DINE_IN
         );
 
-
         long id = start(fixture);
 
-
         List<Boolean> results = race(
-
                 () -> succeedsOrConflicts(
-                        () -> transition(
-                                fixture,
-                                id,
-                                COMPLETED
-                        )
+                        () -> transition(fixture, id, COMPLETED)
                 ),
-
                 () -> {
-
                     exitOrder(fixture, exit);
-
                     return true;
                 }
         );
 
-
         assertTrue(results.get(1));
 
-
         assertEquals(
-
                 exit,
-
                 orders.findById(fixture.orderId())
-
                         .orElseThrow()
-
                         .getStatus()
         );
 
-
         assertFinalExecution(
-
                 id,
-
-                results.get(0)
-                        ? COMPLETED
-                        : ABANDONED
+                results.get(0) ? COMPLETED : ABANDONED
         );
     }
-
 
     private Fixture fixture(FulfillmentType fulfillment) {
 
         User user = users.saveAndFlush(
-
                 User.builder()
-
-                        .email(
-                                UUID.randomUUID()
-                                        + "@example.test"
-                        )
-
+                        .email(UUID.randomUUID() + "@example.test")
                         .name("Test customer")
-
                         .role(Role.USER)
-
                         .active(true)
-
                         .build()
         );
-
 
         FoodItem food = new FoodItem();
 
         food.setName("Cooked item");
-
         food.setCategory(FoodCategory.MAIN);
-
         food.setPrice(BigDecimal.ONE);
-
         food.setItemType(ItemType.COOKED);
-
         food.setPrepTimeMinutes(5);
 
         food = foods.saveAndFlush(food);
 
-
         Order order = new Order();
 
         order.setUser(user);
-
         order.setStatus(OrderStatus.PREPARING);
-
         order.setOrderType(OrderType.PREPARED);
-
         order.setFulfillmentType(fulfillment);
-
         order.setTotalAmount(BigDecimal.ONE);
-
         order.setPaymentMethod(PaymentMethod.CASH);
-
         order.setPaymentStatus(PaymentStatus.SUCCESS);
-
         order.setHasCookedItems(true);
-
 
         OrderItem item = new OrderItem();
 
         item.setOrder(order);
-
         item.setFoodItem(food);
-
         item.setQuantity(1);
-
 
         order.setOrderItems(List.of(item));
 
-
         orders.saveAndFlush(order);
 
-
         return new Fixture(
-
                 order.getId(),
-
                 item.getId(),
-
                 food.getId()
         );
     }
 
-
     private long start(Fixture fixture) {
 
-        long id = dispatch(
+        long id = dispatch(fixture, null).execution().id();
 
-                fixture,
-
-                null
-
-        ).execution().id();
-
-
-        transition(
-
-                fixture,
-
-                id,
-
-                IN_PROGRESS
-        );
-
+        transition(fixture, id, IN_PROGRESS);
 
         return id;
     }
 
-
     private TaskExecutionService.DispatchResult dispatch(
-
             Fixture fixture,
-
             Long previousId
     ) {
-
         return service.dispatch(
-
                 fixture.orderId(),
-
                 fixture.itemId(),
-
                 previousId
         );
     }
 
-
     private void transition(
-
             Fixture fixture,
-
             long id,
-
             TaskExecutionStatus target
     ) {
-
         service.transition(
-
                 fixture.orderId(),
-
                 fixture.itemId(),
-
                 id,
-
                 target
         );
     }
 
+    private void exitOrder(Fixture fixture, OrderStatus exit) {
 
-    private void exitOrder(
-
-            Fixture fixture,
-
-            OrderStatus exit
-    ) {
-
-        boolean cancel =
-                exit == OrderStatus.CANCELLED;
-
+        boolean cancel = exit == OrderStatus.CANCELLED;
 
         String role = cancel
-
                 ? "ROLE_ADMIN"
-
                 : "ROLE_KITCHEN";
 
-
-        SecurityContextHolder.getContext()
-
-                .setAuthentication(
-
-                        new UsernamePasswordAuthenticationToken(
-
-                                "staff@example.test",
-
-                                "unused",
-
-                                List.of(
-                                        new SimpleGrantedAuthority(role)
-                                )
-                        )
-                );
-
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        "staff@example.test",
+                        "unused",
+                        List.of(new SimpleGrantedAuthority(role))
+                )
+        );
 
         try {
-
             if (cancel) {
-
-                orderService.cancelOrder(
-                        fixture.orderId()
-                );
-
+                orderService.cancelOrder(fixture.orderId());
             } else {
-
-                orderService.updateOrderStatus(
-
-                        fixture.orderId(),
-
-                        exit
-                );
+                orderService.updateOrderStatus(fixture.orderId(), exit);
             }
-
         } finally {
-
             SecurityContextHolder.clearContext();
         }
     }
 
-
     private long counter(Fixture fixture) {
 
-        return jdbc.queryForObject("""
-                        select count(*)
-                        from kitchen_task_executions
-                        where order_item_id = ?
-                        """,
-
+        return jdbc.queryForObject(
+                """
+                select count(*)
+                from kitchen_task_executions
+                where order_item_id = ?
+                """,
                 Long.class,
-
                 fixture.itemId()
         );
     }
 
-
     private void assertFinalExecution(
-
             long id,
-
             TaskExecutionStatus expected
     ) {
 
-        KitchenTaskExecution execution = executions
+        KitchenTaskExecution execution =
+                executions.findById(id).orElseThrow();
 
-                .findById(id)
+        assertEquals(expected, execution.getStatus());
 
-                .orElseThrow();
-
-
-        assertEquals(
-
-                expected,
-
-                execution.getStatus()
-        );
-
+        assertNull(execution.getAdaptiveEstimateAppliedAt());
 
         assertNotNull(execution.getStartedAt());
-
 
         if (expected == COMPLETED) {
 
             assertNotNull(execution.getCompletedAt());
-
             assertNotNull(execution.getActualDurationSeconds());
-
             assertNull(execution.getAbandonedAt());
 
         } else {
 
             assertNotNull(execution.getAbandonedAt());
-
             assertNull(execution.getCompletedAt());
-
             assertNull(execution.getActualDurationSeconds());
         }
     }
 
-
-    private static boolean succeedsOrConflicts(
-            Runnable action
-    ) {
+    private static boolean succeedsOrConflicts(Runnable action) {
 
         try {
-
             action.run();
-
             return true;
-
         } catch (ResponseStatusException ex) {
-
-            assertEquals(
-
-                    HttpStatus.CONFLICT,
-
-                    ex.getStatusCode()
-            );
-
+            assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
             return false;
         }
     }
 
-
     private static <T> List<T> race(
-
             Callable<T> first,
-
             Callable<T> second
-
     ) throws Exception {
 
         ExecutorService workers =
                 Executors.newFixedThreadPool(2);
 
-
-        CyclicBarrier ready =
-                new CyclicBarrier(2);
-
+        CyclicBarrier ready = new CyclicBarrier(2);
 
         try {
 
             Future<T> left = workers.submit(() -> {
-
-                ready.await(
-                        10,
-                        TimeUnit.SECONDS
-                );
-
+                ready.await(10, TimeUnit.SECONDS);
                 return first.call();
             });
 
-
             Future<T> right = workers.submit(() -> {
-
-                ready.await(
-                        10,
-                        TimeUnit.SECONDS
-                );
-
+                ready.await(10, TimeUnit.SECONDS);
                 return second.call();
             });
 
-
             return List.of(
-
                     left.get(30, TimeUnit.SECONDS),
-
                     right.get(30, TimeUnit.SECONDS)
             );
 
         } finally {
-
             workers.shutdownNow();
         }
     }
 
-
     private record Fixture(
-
             long orderId,
-
             long itemId,
-
             long foodId
-
     ) {
     }
 }

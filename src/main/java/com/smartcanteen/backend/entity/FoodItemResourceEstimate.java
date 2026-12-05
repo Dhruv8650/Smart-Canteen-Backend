@@ -81,4 +81,33 @@ public class FoodItemResourceEstimate {
 
         this.updatedAt = Objects.requireNonNull(updatedAt);
     }
+    public void updatePreparationEstimateSeconds(
+            long preparationEstimateSeconds,
+            LocalDateTime updatedAt
+    ) {
+
+        if (preparationEstimateSeconds < 0) {
+
+            throw new IllegalArgumentException(
+                    "Preparation estimate cannot be negative"
+            );
+        }
+
+        Objects.requireNonNull(
+                updatedAt,
+                "Estimate update timestamp cannot be null"
+        );
+
+        if (updatedAt.isBefore(this.updatedAt)) {
+
+            throw new IllegalArgumentException(
+                    "Estimate update timestamp cannot move backwards"
+            );
+        }
+
+        this.preparationEstimateSeconds =
+                preparationEstimateSeconds;
+
+        this.updatedAt = updatedAt;
+    }
 }

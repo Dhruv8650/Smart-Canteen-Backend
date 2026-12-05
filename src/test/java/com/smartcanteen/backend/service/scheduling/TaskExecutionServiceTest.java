@@ -55,11 +55,15 @@ class TaskExecutionServiceTest {
 
     private final FoodItem food = new FoodItem();
 
+    private final AdaptivePreparationTimeEstimatorService adaptiveEstimator =
+            mock(AdaptivePreparationTimeEstimatorService.class);
+
     private final TaskExecutionService service =
             new TaskExecutionService(
                     orders,
                     executions,
                     decomposition,
+                    adaptiveEstimator,
                     true,
                     clock
             );
@@ -582,6 +586,7 @@ class TaskExecutionServiceTest {
                         orders,
                         executions,
                         decomposition,
+                        adaptiveEstimator,
                         false,
                         clock
                 );
@@ -604,6 +609,7 @@ class TaskExecutionServiceTest {
         disabled.enrichHttpSchedule(null);
 
         verifyNoInteractions(orders, executions);
+        verifyNoInteractions(adaptiveEstimator);
     }
 
 
@@ -655,4 +661,5 @@ class TaskExecutionServiceTest {
                 ).getStatusCode()
         );
     }
+
 }

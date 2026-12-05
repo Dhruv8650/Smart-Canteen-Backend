@@ -50,6 +50,9 @@ public class TaskExecutionService {
 
     private final KitchenTaskDecompositionService decomposition;
 
+    private final AdaptivePreparationTimeEstimatorService
+            adaptiveEstimator;
+
     private final boolean enabled;
 
     private final Clock clock;
@@ -60,6 +63,7 @@ public class TaskExecutionService {
             OrderRepository orders,
             KitchenTaskExecutionRepository executions,
             KitchenTaskDecompositionService decomposition,
+            AdaptivePreparationTimeEstimatorService adaptiveEstimator,
 
             @Value("${kitchen.task-execution.enabled:false}")
             boolean enabled
@@ -69,24 +73,31 @@ public class TaskExecutionService {
                 orders,
                 executions,
                 decomposition,
+                adaptiveEstimator,
                 enabled,
                 Clock.systemUTC()
         );
     }
 
-
     TaskExecutionService(
             OrderRepository orders,
             KitchenTaskExecutionRepository executions,
             KitchenTaskDecompositionService decomposition,
+            AdaptivePreparationTimeEstimatorService adaptiveEstimator,
             boolean enabled,
             Clock clock
     ) {
 
         this.orders = orders;
+
         this.executions = executions;
+
         this.decomposition = decomposition;
+
+        this.adaptiveEstimator = adaptiveEstimator;
+
         this.enabled = enabled;
+
         this.clock = clock;
     }
 
@@ -364,6 +375,9 @@ public class TaskExecutionService {
 
                 execution.complete(
                         transitionTime(execution)
+                );
+                adaptiveEstimator.learnFromCompletedExecution(
+                        execution
                 );
             }
 

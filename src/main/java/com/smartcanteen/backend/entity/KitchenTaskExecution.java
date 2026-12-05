@@ -99,6 +99,9 @@ public class KitchenTaskExecution {
     @Column(nullable = false)
     private LocalDateTime updatedAt;
 
+    @Column(name = "adaptive_estimate_applied_at")
+    private LocalDateTime adaptiveEstimateAppliedAt;
+
     @Version
     @Column(nullable = false)
     private Long version;
@@ -268,6 +271,35 @@ public class KitchenTaskExecution {
             throw new IllegalArgumentException(
                     "Execution timestamp cannot move backwards"
             );
+        }
+    }
+
+    public void markAdaptiveEstimateApplied(
+            LocalDateTime appliedAt
+    ) {
+
+        Objects.requireNonNull(
+                appliedAt,
+                "Adaptive estimate timestamp cannot be null"
+        );
+
+        if (!isHistoricalSample()) {
+
+            throw new IllegalStateException(
+                    "Only a valid completed execution can be marked as learned"
+            );
+        }
+
+        if (appliedAt.isBefore(completedAt)) {
+
+            throw new IllegalArgumentException(
+                    "Adaptive estimate timestamp cannot precede completion"
+            );
+        }
+
+        if (adaptiveEstimateAppliedAt == null) {
+
+            adaptiveEstimateAppliedAt = appliedAt;
         }
     }
 }

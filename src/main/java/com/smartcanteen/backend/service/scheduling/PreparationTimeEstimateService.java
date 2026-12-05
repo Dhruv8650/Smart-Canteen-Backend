@@ -10,6 +10,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Objects;
+
 @Service
 @RequiredArgsConstructor
 public class PreparationTimeEstimateService {
@@ -34,7 +36,30 @@ public class PreparationTimeEstimateService {
                 )
 
                 .orElseGet(
-                        () -> foodItem.getPrepTimeMinutes() * 60L
+                        () -> fallbackSeconds(foodItem)
                 );
+    }
+
+    public long fallbackSeconds(FoodItem foodItem) {
+
+        Objects.requireNonNull(
+                foodItem,
+                "Food item cannot be null"
+        );
+
+        long preparationMinutes =
+                foodItem.getPrepTimeMinutes();
+
+        if (preparationMinutes < 0) {
+
+            throw new IllegalArgumentException(
+                    "Preparation time cannot be negative"
+            );
+        }
+
+        return Math.multiplyExact(
+                preparationMinutes,
+                60L
+        );
     }
 }
