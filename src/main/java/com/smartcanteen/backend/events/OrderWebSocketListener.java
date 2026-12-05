@@ -4,17 +4,20 @@ import com.smartcanteen.backend.dto.response.OrderResponseDTO;
 import com.smartcanteen.backend.dto.response.scheduling.KitchenScheduleSnapshotResponseDTO;
 import com.smartcanteen.backend.dto.websocket.OrderCreatedEvent;
 import com.smartcanteen.backend.service.OrderService;
-import lombok.RequiredArgsConstructor;
+import com.smartcanteen.backend.service.scheduling.KitchenSchedulePublicationCoordinator;
+import com.smartcanteen.backend.service.scheduling.TaskExecutionService;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.util.List;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class OrderWebSocketListener {
 
     private static final String KITCHEN_ORDERS_TOPIC =
@@ -28,6 +31,31 @@ public class OrderWebSocketListener {
 
     private final SimpMessagingTemplate messagingTemplate;
     private final OrderService orderService;
+    private final TaskExecutionService taskExecutionService;
+    private final KitchenSchedulePublicationCoordinator scheduleCoordinator;
+
+    @Autowired
+    public OrderWebSocketListener(
+            SimpMessagingTemplate messagingTemplate,
+            OrderService orderService,
+            TaskExecutionService taskExecutionService,
+            KitchenSchedulePublicationCoordinator scheduleCoordinator
+    ) {
+        this.messagingTemplate = messagingTemplate;
+        this.orderService = orderService;
+        this.taskExecutionService = taskExecutionService;
+        this.scheduleCoordinator = scheduleCoordinator;
+    }
+
+    public OrderWebSocketListener(
+            SimpMessagingTemplate messagingTemplate,
+            OrderService orderService
+    ) {
+        this.messagingTemplate = messagingTemplate;
+        this.orderService = orderService;
+        this.taskExecutionService = null;
+        this.scheduleCoordinator = null;
+    }
 
     // ORDER CREATED EVENT
     @EventListener
@@ -41,35 +69,65 @@ public class OrderWebSocketListener {
         sendOrderUpdate(event.getOrder());
     }
 
+    @TransactionalEventListener(
+            phase = TransactionPhase.AFTER_COMMIT,
+            fallbackExecution = false
+    )
+    public void handleOrderCreatedAfterCommit(OrderCreatedEvent event) {
+        requestScheduleRefreshIfEnabled();
+    }
+
+    @TransactionalEventListener(
+            phase = TransactionPhase.AFTER_COMMIT,
+            fallbackExecution = false
+    )
+    public void handleOrderStatusUpdatedAfterCommit(
+            OrderStatusUpdatedEvent event
+    ) {
+        requestScheduleRefreshIfEnabled();
+    }
+
+    @TransactionalEventListener(
+            phase = TransactionPhase.AFTER_COMMIT,
+            fallbackExecution = false
+    )
+    public void handleKitchenTaskExecutionChangedAfterCommit(
+            KitchenTaskExecutionChangedEvent event
+    ) {
+        requestScheduleRefreshIfEnabled();
+    }
+
     // COMMON METHOD
     private void sendOrderUpdate(OrderResponseDTO order) {
 
         log.debug("Sending WebSocket order update");
 
-        // KITCHEN QUEUE - full queue with priority + ETA
-        try {
-            List<OrderResponseDTO> updatedQueue =
-                    orderService.buildKitchenQueueWithETA();
+        if (!executionAwareSchedulingEnabled()) {
+            // KITCHEN QUEUE - full queue with priority + ETA
+            try {
+                List<OrderResponseDTO> updatedQueue =
+                        orderService.buildKitchenQueueWithETA();
 
-            messagingTemplate.convertAndSend(
-                    KITCHEN_ORDERS_TOPIC,
-                    updatedQueue
-            );
+                messagingTemplate.convertAndSend(
+                        KITCHEN_ORDERS_TOPIC,
+                        updatedQueue
+                );
 
-            log.info(
-                    "Kitchen queue broadcasted. size={}",
-                    updatedQueue.size()
-            );
+                log.info(
+                        "Kitchen queue broadcasted. size={}",
+                        updatedQueue.size()
+                );
 
-        } catch (Exception ex) {
-            log.error(
-                    "Failed to broadcast kitchen queue update",
-                    ex
-            );
+            } catch (Exception ex) {
+                log.error(
+                        "Failed to broadcast kitchen queue update",
+                        ex
+                );
+            }
+
+            // KITCHEN OPERATIONAL SCHEDULE
+            sendKitchenScheduleUpdate();
         }
-
-        // KITCHEN OPERATIONAL SCHEDULE
-        sendKitchenScheduleUpdate();
 
         // ADMIN / MANAGER
         messagingTemplate.convertAndSend(
@@ -118,6 +176,19 @@ public class OrderWebSocketListener {
                     "Failed to broadcast kitchen schedule update",
                     ex
             );
+        }
+    }
+
+    private boolean executionAwareSchedulingEnabled() {
+        return taskExecutionService != null
+                && scheduleCoordinator != null
+                && taskExecutionService
+                .isExecutionAwareSchedulingEnabled();
+    }
+
+    private void requestScheduleRefreshIfEnabled() {
+        if (executionAwareSchedulingEnabled()) {
+            scheduleCoordinator.requestRefresh();
         }
     }
 }

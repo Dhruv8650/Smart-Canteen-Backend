@@ -578,6 +578,30 @@ public class OrderServiceImpl implements OrderService {
         KitchenSchedulingCalculation calculation =
                 buildKitchenSchedulingCalculation();
 
+        return toKitchenQueueResponse(calculation);
+    }
+
+    @Override
+    @Transactional(
+            readOnly = true,
+            isolation = Isolation.REPEATABLE_READ
+    )
+    public OrderService.KitchenSchedulingPublication
+    getKitchenSchedulingPublication() {
+
+        KitchenSchedulingCalculation calculation =
+                buildKitchenSchedulingCalculation();
+
+        return new OrderService.KitchenSchedulingPublication(
+                toKitchenScheduleSnapshotResponse(calculation),
+                toKitchenQueueResponse(calculation)
+        );
+    }
+
+    private List<OrderResponseDTO> toKitchenQueueResponse(
+            KitchenSchedulingCalculation calculation
+    ) {
+
         if (calculation.sortedOrders().isEmpty()) {
             return List.of();
         }

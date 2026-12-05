@@ -14,12 +14,14 @@ import com.smartcanteen.backend.entity.OrderStatus;
 import com.smartcanteen.backend.entity.TaskExecutionStatus;
 
 import com.smartcanteen.backend.exception.OrderNotFoundException;
+import com.smartcanteen.backend.events.KitchenTaskExecutionChangedEvent;
 
 import com.smartcanteen.backend.repository.KitchenTaskExecutionRepository;
 import com.smartcanteen.backend.repository.OrderRepository;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 
 import org.springframework.stereotype.Service;
 
@@ -44,6 +46,10 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 public class TaskExecutionService {
 
+    private static final ApplicationEventPublisher NO_OP_EVENT_PUBLISHER =
+            event -> {
+            };
+
     private final OrderRepository orders;
 
     private final KitchenTaskExecutionRepository executions;
@@ -57,6 +63,8 @@ public class TaskExecutionService {
 
     private final Clock clock;
 
+    private final ApplicationEventPublisher eventPublisher;
+
     @Value("${kitchen.task-execution.adaptive-scheduling.enabled:false}")
     private boolean adaptiveSchedulingEnabled;
 
@@ -67,9 +75,9 @@ public class TaskExecutionService {
             KitchenTaskExecutionRepository executions,
             KitchenTaskDecompositionService decomposition,
             AdaptivePreparationTimeEstimatorService adaptiveEstimator,
-
             @Value("${kitchen.task-execution.enabled:false}")
-            boolean enabled
+            boolean enabled,
+            ApplicationEventPublisher eventPublisher
     ) {
 
         this(
@@ -78,7 +86,26 @@ public class TaskExecutionService {
                 decomposition,
                 adaptiveEstimator,
                 enabled,
-                Clock.systemUTC()
+                Clock.systemUTC(),
+                eventPublisher
+        );
+    }
+
+    public TaskExecutionService(
+            OrderRepository orders,
+            KitchenTaskExecutionRepository executions,
+            KitchenTaskDecompositionService decomposition,
+            AdaptivePreparationTimeEstimatorService adaptiveEstimator,
+            boolean enabled
+    ) {
+        this(
+                orders,
+                executions,
+                decomposition,
+                adaptiveEstimator,
+                enabled,
+                Clock.systemUTC(),
+                NO_OP_EVENT_PUBLISHER
         );
     }
 
@@ -89,6 +116,27 @@ public class TaskExecutionService {
             AdaptivePreparationTimeEstimatorService adaptiveEstimator,
             boolean enabled,
             Clock clock
+    ) {
+
+        this(
+                orders,
+                executions,
+                decomposition,
+                adaptiveEstimator,
+                enabled,
+                clock,
+                NO_OP_EVENT_PUBLISHER
+        );
+    }
+
+    public TaskExecutionService(
+            OrderRepository orders,
+            KitchenTaskExecutionRepository executions,
+            KitchenTaskDecompositionService decomposition,
+            AdaptivePreparationTimeEstimatorService adaptiveEstimator,
+            boolean enabled,
+            Clock clock,
+            ApplicationEventPublisher eventPublisher
     ) {
 
         this.orders = orders;
@@ -102,6 +150,8 @@ public class TaskExecutionService {
         this.enabled = enabled;
 
         this.clock = clock;
+
+        this.eventPublisher = eventPublisher;
     }
 
 
@@ -283,6 +333,8 @@ public class TaskExecutionService {
                 )
         );
 
+        publishExecutionChange(execution);
+
 
         return new DispatchResult(
                 toResponse(order, execution),
@@ -364,6 +416,8 @@ public class TaskExecutionService {
                 execution.start(
                         transitionTime(execution)
                 );
+
+                publishExecutionChange(execution);
             }
 
 
@@ -386,6 +440,8 @@ public class TaskExecutionService {
                 adaptiveEstimator.learnFromCompletedExecution(
                         execution
                 );
+
+                publishExecutionChange(execution);
             }
 
 
@@ -406,6 +462,8 @@ public class TaskExecutionService {
                 execution.abandon(
                         transitionTime(execution)
                 );
+
+                publishExecutionChange(execution);
             }
 
 
@@ -669,6 +727,16 @@ public class TaskExecutionService {
 
             throw conflict(
                     "Execution clock moved backwards"
+            );
+        }
+    }
+
+    private void publishExecutionChange(
+            KitchenTaskExecution execution
+    ) {
+        if (isExecutionAwareSchedulingEnabled()) {
+            eventPublisher.publishEvent(
+                    KitchenTaskExecutionChangedEvent.from(execution)
             );
         }
     }

@@ -6,6 +6,8 @@ import com.smartcanteen.backend.dto.response.scheduling.KitchenScheduleSnapshotR
 import com.smartcanteen.backend.dto.websocket.OrderCreatedEvent;
 import com.smartcanteen.backend.entity.OrderStatus;
 import com.smartcanteen.backend.service.OrderService;
+import com.smartcanteen.backend.service.scheduling.KitchenSchedulePublicationCoordinator;
+import com.smartcanteen.backend.service.scheduling.TaskExecutionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -19,6 +21,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class OrderWebSocketListenerTest {
@@ -219,6 +222,148 @@ class OrderWebSocketListenerTest {
         verify(messagingTemplate).convertAndSend(
                 KITCHEN_SCHEDULE_TOPIC,
                 scheduleSnapshot
+        );
+    }
+
+    @Test
+    void enabledSchedulingSuppressesSynchronousKitchenBroadcasts() {
+        TaskExecutionService taskExecutionService =
+                mock(TaskExecutionService.class);
+        KitchenSchedulePublicationCoordinator coordinator =
+                mock(KitchenSchedulePublicationCoordinator.class);
+
+        when(taskExecutionService.isExecutionAwareSchedulingEnabled())
+                .thenReturn(true);
+
+        OrderWebSocketListener enabledListener =
+                new OrderWebSocketListener(
+                        messagingTemplate,
+                        orderService,
+                        taskExecutionService,
+                        coordinator
+                );
+
+        enabledListener.handleOrderCreatedEvent(
+                new OrderCreatedEvent(order)
+        );
+
+        verify(messagingTemplate, never()).convertAndSend(
+                KITCHEN_ORDERS_TOPIC,
+                kitchenQueue
+        );
+        verify(messagingTemplate, never()).convertAndSend(
+                KITCHEN_SCHEDULE_TOPIC,
+                scheduleSnapshot
+        );
+        verify(messagingTemplate).convertAndSend(
+                ADMIN_ORDERS_TOPIC,
+                order
+        );
+        verify(messagingTemplate).convertAndSend(
+                USER_TOPIC,
+                order
+        );
+    }
+
+    @Test
+    void enabledOrderAfterCommitRequestsCombinedRefresh() {
+        TaskExecutionService taskExecutionService =
+                mock(TaskExecutionService.class);
+        KitchenSchedulePublicationCoordinator coordinator =
+                mock(KitchenSchedulePublicationCoordinator.class);
+
+        when(taskExecutionService.isExecutionAwareSchedulingEnabled())
+                .thenReturn(true);
+
+        OrderWebSocketListener enabledListener =
+                new OrderWebSocketListener(
+                        messagingTemplate,
+                        orderService,
+                        taskExecutionService,
+                        coordinator
+                );
+
+        enabledListener.handleOrderCreatedAfterCommit(
+                new OrderCreatedEvent(order)
+        );
+
+        verify(coordinator).requestRefresh();
+    }
+
+    @Test
+    void enabledExecutionAfterCommitUsesTheSameCoordinator() {
+        TaskExecutionService taskExecutionService =
+                mock(TaskExecutionService.class);
+        KitchenSchedulePublicationCoordinator coordinator =
+                mock(KitchenSchedulePublicationCoordinator.class);
+
+        when(taskExecutionService.isExecutionAwareSchedulingEnabled())
+                .thenReturn(true);
+
+        OrderWebSocketListener enabledListener =
+                new OrderWebSocketListener(
+                        messagingTemplate,
+                        orderService,
+                        taskExecutionService,
+                        coordinator
+                );
+
+        enabledListener.handleKitchenTaskExecutionChangedAfterCommit(
+                new KitchenTaskExecutionChangedEvent(
+                        1L,
+                        2L,
+                        3L,
+                        1L,
+                        com.smartcanteen.backend.entity.TaskExecutionStatus.COMPLETED
+                )
+        );
+
+        verify(coordinator).requestRefresh();
+        verifyNoOrderNotifications();
+    }
+
+    @Test
+    void disabledAfterCommitDoesNotRequestRefresh() {
+        TaskExecutionService taskExecutionService =
+                mock(TaskExecutionService.class);
+        KitchenSchedulePublicationCoordinator coordinator =
+                mock(KitchenSchedulePublicationCoordinator.class);
+
+        when(taskExecutionService.isExecutionAwareSchedulingEnabled())
+                .thenReturn(false);
+
+        OrderWebSocketListener disabledListener =
+                new OrderWebSocketListener(
+                        messagingTemplate,
+                        orderService,
+                        taskExecutionService,
+                        coordinator
+                );
+
+        disabledListener.handleOrderStatusUpdatedAfterCommit(
+                new OrderStatusUpdatedEvent(order)
+        );
+        disabledListener.handleKitchenTaskExecutionChangedAfterCommit(
+                new KitchenTaskExecutionChangedEvent(
+                        1L,
+                        2L,
+                        3L,
+                        1L,
+                        com.smartcanteen.backend.entity.TaskExecutionStatus.IN_PROGRESS
+                )
+        );
+
+        verifyNoInteractions(coordinator);
+    }
+
+    private void verifyNoOrderNotifications() {
+        verify(messagingTemplate, never()).convertAndSend(
+                ADMIN_ORDERS_TOPIC,
+                order
+        );
+        verify(messagingTemplate, never()).convertAndSend(
+                USER_TOPIC,
+                order
         );
     }
 

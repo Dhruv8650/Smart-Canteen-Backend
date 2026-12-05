@@ -7,9 +7,23 @@ import com.smartcanteen.backend.entity.OrderStatus;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Objects;
 
 
 public interface OrderService {
+
+    record KitchenSchedulingPublication(
+            KitchenScheduleSnapshotResponseDTO schedule,
+            List<OrderResponseDTO> kitchenQueue
+    ) {
+        public KitchenSchedulingPublication {
+            Objects.requireNonNull(schedule, "schedule");
+            kitchenQueue = List.copyOf(
+                    Objects.requireNonNull(kitchenQueue, "kitchenQueue")
+            );
+        }
+    }
+
     OrderResponseDTO placeOrder(OrderRequestDTO request, String userEmail);
 
     OrderResponseDTO placePosOrder(OrderRequestDTO request, String adminEmail);
@@ -50,6 +64,8 @@ public interface OrderService {
     List<OrderResponseDTO> buildKitchenQueueWithETA();
 
     KitchenScheduleSnapshotResponseDTO getKitchenScheduleSnapshot();
+
+    KitchenSchedulingPublication getKitchenSchedulingPublication();
 
     OrderResponseDTO verifyPickup(String qrToken);
 
