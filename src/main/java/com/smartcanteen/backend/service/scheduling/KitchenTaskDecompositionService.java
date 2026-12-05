@@ -7,6 +7,7 @@ import com.smartcanteen.backend.entity.OrderItem;
 import java.util.List;
 import java.util.Optional;
 import java.util.Collection;
+import java.time.LocalDateTime;
 
 public interface KitchenTaskDecompositionService {
 
@@ -22,6 +23,13 @@ public interface KitchenTaskDecompositionService {
         return null;
     }
 
+    default ExecutionAwareSchedulingContext loadSchedulingContext(
+            Collection<Order> orders,
+            LocalDateTime referenceTime
+    ) {
+        return null;
+    }
+
     default List<SchedulingTask> decompose(
             Order order,
             PreparationTimeEstimateService.EstimateContext context
@@ -33,6 +41,21 @@ public interface KitchenTaskDecompositionService {
             Order order,
             OrderItem orderItem,
             PreparationTimeEstimateService.EstimateContext context
+    ) {
+        return decomposeItem(order, orderItem);
+    }
+
+    default List<SchedulingTask> decompose(
+            Order order,
+            ExecutionAwareSchedulingContext context
+    ) {
+        return decompose(order);
+    }
+
+    default Optional<SchedulingTask> decomposeItem(
+            Order order,
+            OrderItem orderItem,
+            ExecutionAwareSchedulingContext context
     ) {
         return decomposeItem(order, orderItem);
     }

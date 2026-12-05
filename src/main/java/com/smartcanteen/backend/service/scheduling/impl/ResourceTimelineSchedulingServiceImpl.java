@@ -9,13 +9,16 @@ import com.smartcanteen.backend.entity.KitchenResourceType;
 import com.smartcanteen.backend.service.scheduling.ResourceTimelineSchedulingService;
 import org.springframework.stereotype.Service;
 
+import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 @Service
 public class ResourceTimelineSchedulingServiceImpl
@@ -31,37 +34,69 @@ public class ResourceTimelineSchedulingServiceImpl
                 "schedulingTime must not be null"
         );
 
-        Map<KitchenResourceType, LocalDateTime>
-                resourceAvailableAt =
-                initializeResourceAvailability(
-                        schedulingTime
-                );
+        Map<KitchenResourceType, LocalDateTime> availableAt =
+                initializeAvailability(schedulingTime);
 
-        Map<KitchenResourceType, List<ScheduledTaskTimeline>>
-                timelineTasksByResource =
-                initializeTimelineTaskLists();
+        Map<KitchenResourceType, List<ScheduledTaskTimeline>> timelines =
+                initializeTimelines();
 
-        Map<Long, LocalDateTime> orderReadyAt =
-                new HashMap<>();
+        Map<Long, Integer> expectedTaskCount = new HashMap<>();
+        Map<Long, Integer> finiteTaskCount = new HashMap<>();
+        Map<Long, LocalDateTime> latestFiniteCompletion = new HashMap<>();
+        Set<Long> unknownOrders = new HashSet<>();
 
         if (snapshot != null) {
-            scheduleSnapshotTasks(
+            collectExpectedTasks(snapshot, expectedTaskCount);
+            scheduleTasks(
                     snapshot,
-                    resourceAvailableAt,
-                    timelineTasksByResource,
-                    orderReadyAt
+                    schedulingTime,
+                    availableAt,
+                    timelines,
+                    finiteTaskCount,
+                    latestFiniteCompletion,
+                    unknownOrders
             );
         }
 
-        Map<KitchenResourceType, ResourceTimeline>
-                timelinesByResource =
-                buildResourceTimelines(
-                        resourceAvailableAt,
-                        timelineTasksByResource
-                );
+        Map<Long, LocalDateTime> orderReadyAt = new HashMap<>();
+
+        for (Map.Entry<Long, Integer> entry :
+                expectedTaskCount.entrySet()) {
+            Long orderId = entry.getKey();
+
+            if (unknownOrders.contains(orderId)) {
+                continue;
+            }
+
+            if (finiteTaskCount.getOrDefault(orderId, 0)
+                    != entry.getValue()) {
+                continue;
+            }
+
+            LocalDateTime completion =
+                    latestFiniteCompletion.get(orderId);
+
+            if (completion != null) {
+                orderReadyAt.put(orderId, completion);
+            }
+        }
+
+        Map<KitchenResourceType, ResourceTimeline> resourceTimelines =
+                new EnumMap<>(KitchenResourceType.class);
+
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
+            resourceTimelines.put(
+                    resource,
+                    new ResourceTimeline(
+                            resource,
+                            timelines.get(resource),
+                            availableAt.get(resource)
+                    )
+            );
+        }
 
         return new ResourceTimelineSnapshot(
-                timelinesByResource,
+                resourceTimelines,
                 orderReadyAt,
                 snapshot == null
                         ? null
@@ -71,180 +106,298 @@ public class ResourceTimelineSchedulingServiceImpl
     }
 
     private Map<KitchenResourceType, LocalDateTime>
-    initializeResourceAvailability(
-            LocalDateTime schedulingTime
-    ) {
+    initializeAvailability(LocalDateTime schedulingTime) {
         Map<KitchenResourceType, LocalDateTime> result =
                 new EnumMap<>(KitchenResourceType.class);
 
-        for (KitchenResourceType resource :
-                KitchenResourceType.values()) {
-
-            result.put(
-                    resource,
-                    schedulingTime
-            );
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
+            result.put(resource, schedulingTime);
         }
 
         return result;
     }
 
     private Map<KitchenResourceType, List<ScheduledTaskTimeline>>
-    initializeTimelineTaskLists() {
-
-        Map<KitchenResourceType, List<ScheduledTaskTimeline>>
-                result =
+    initializeTimelines() {
+        Map<KitchenResourceType, List<ScheduledTaskTimeline>> result =
                 new EnumMap<>(KitchenResourceType.class);
 
-        for (KitchenResourceType resource :
-                KitchenResourceType.values()) {
-
-            result.put(
-                    resource,
-                    new ArrayList<>()
-            );
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
+            result.put(resource, new ArrayList<>());
         }
 
         return result;
     }
 
-    private void scheduleSnapshotTasks(
+    private void collectExpectedTasks(
             ResourceScheduleSnapshot snapshot,
-            Map<KitchenResourceType, LocalDateTime>
-                    resourceAvailableAt,
-            Map<KitchenResourceType, List<ScheduledTaskTimeline>>
-                    timelineTasksByResource,
-            Map<Long, LocalDateTime> orderReadyAt
+            Map<Long, Integer> expectedTaskCount
     ) {
-
-        for (KitchenResourceType resource :
-                KitchenResourceType.values()) {
-
-            LocalDateTime currentAvailableAt =
-                    resourceAvailableAt.get(resource);
-
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
             List<ScheduledResourceTask> tasks =
-                    snapshot.tasksByResource() == null
-                            ? List.of()
-                            : snapshot.tasksByResource()
-                            .get(resource);
+                    snapshot.tasksByResource().get(resource);
 
             if (tasks == null) {
-                tasks = List.of();
+                continue;
             }
 
             for (ScheduledResourceTask task : tasks) {
+                if (isValidTask(task) && task.orderId() != null) {
+                    expectedTaskCount.merge(
+                            task.orderId(),
+                            1,
+                            Integer::sum
+                    );
+                }
+            }
+        }
+    }
 
+    private void scheduleTasks(
+            ResourceScheduleSnapshot snapshot,
+            LocalDateTime schedulingTime,
+            Map<KitchenResourceType, LocalDateTime> availableAt,
+            Map<KitchenResourceType, List<ScheduledTaskTimeline>> timelines,
+            Map<Long, Integer> finiteTaskCount,
+            Map<Long, LocalDateTime> latestFiniteCompletion,
+            Set<Long> unknownOrders
+    ) {
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
+            List<ScheduledResourceTask> tasks =
+                    snapshot.tasksByResource().get(resource);
+
+            if (tasks == null || tasks.isEmpty()) {
+                continue;
+            }
+
+            boolean hasUnknownActive = tasks.stream()
+                    .filter(this::isValidTask)
+                    .anyMatch(task ->
+                            task.isInProgress()
+                                    && task.isOverdueActive()
+                    );
+
+            if (hasUnknownActive) {
+                scheduleBlockedResource(
+                        tasks,
+                        resource,
+                        schedulingTime,
+                        availableAt,
+                        timelines,
+                        unknownOrders
+                );
+                continue;
+            }
+
+            LocalDateTime current = schedulingTime;
+            boolean blocked = false;
+
+            for (ScheduledResourceTask task : tasks) {
                 if (!isValidTask(task)) {
                     continue;
                 }
 
-                ScheduledTaskTimeline timelineTask =
-                        createTimelineTask(
-                                task,
-                                currentAvailableAt
-                        );
+                if (blocked) {
+                    addUnknownTask(
+                            task,
+                            resource,
+                            timelines,
+                            unknownOrders
+                    );
+                    continue;
+                }
 
-                timelineTasksByResource
-                        .get(resource)
-                        .add(timelineTask);
+                if (task.isOverdueActive()) {
+                    ScheduledTaskTimeline timeline =
+                            ScheduledTaskTimeline.fromSeconds(
+                                    task.orderId(),
+                                    task.orderItemId(),
+                                    task.foodItemId(),
+                                    resource,
+                                    0L,
+                                    task.sequence(),
+                                    schedulingTime,
+                                    null
+                            );
 
-                currentAvailableAt =
-                        timelineTask.endTime();
+                    timelines.get(resource).add(timeline);
+                    blocked = true;
+                    current = null;
+                    availableAt.put(resource, null);
+                    markUnknown(task, unknownOrders);
+                    continue;
+                }
 
-                resourceAvailableAt.put(
-                        resource,
-                        currentAvailableAt
+                LocalDateTime end = safePlusSeconds(
+                        current,
+                        task.durationSeconds()
                 );
 
-                updateOrderReadyAt(
-                        orderReadyAt,
-                        timelineTask
+                if (end == null) {
+                    ScheduledTaskTimeline timeline =
+                            ScheduledTaskTimeline.fromSeconds(
+                                    task.orderId(),
+                                    task.orderItemId(),
+                                    task.foodItemId(),
+                                    resource,
+                                    task.durationSeconds(),
+                                    task.sequence(),
+                                    current,
+                                    null
+                            );
+
+                    timelines.get(resource).add(timeline);
+                    blocked = true;
+                    current = null;
+                    availableAt.put(resource, null);
+                    markUnknown(task, unknownOrders);
+                    continue;
+                }
+
+                ScheduledTaskTimeline timeline =
+                        ScheduledTaskTimeline.fromSeconds(
+                                task.orderId(),
+                                task.orderItemId(),
+                                task.foodItemId(),
+                                resource,
+                                task.durationSeconds(),
+                                task.sequence(),
+                                current,
+                                end
+                        );
+
+                timelines.get(resource).add(timeline);
+                current = end;
+                availableAt.put(resource, current);
+
+                markFinite(
+                        task,
+                        end,
+                        finiteTaskCount,
+                        latestFiniteCompletion
                 );
             }
         }
     }
 
-    private boolean isValidTask(
-            ScheduledResourceTask task
+    private void scheduleBlockedResource(
+            List<ScheduledResourceTask> tasks,
+            KitchenResourceType resource,
+            LocalDateTime schedulingTime,
+            Map<KitchenResourceType, LocalDateTime> availableAt,
+            Map<KitchenResourceType, List<ScheduledTaskTimeline>> timelines,
+            Set<Long> unknownOrders
     ) {
-        return task != null
-                && task.resource() != null
-                && task.durationSeconds() > 0;
-    }
+        for (ScheduledResourceTask task : tasks) {
+            if (!isValidTask(task)) {
+                continue;
+            }
 
-    private ScheduledTaskTimeline createTimelineTask(
-            ScheduledResourceTask task,
-            LocalDateTime startTime
-    ) {
+            if (task.isActiveExecution()) {
+                LocalDateTime start = task.isOverdueActive()
+                        ? schedulingTime
+                        : null;
 
-        LocalDateTime endTime =
-                startTime.plusSeconds(
-                        task.durationSeconds()
+                timelines.get(resource).add(
+                        ScheduledTaskTimeline.fromSeconds(
+                                task.orderId(),
+                                task.orderItemId(),
+                                task.foodItemId(),
+                                resource,
+                                task.isOverdueActive()
+                                        ? 0L
+                                        : task.durationSeconds(),
+                                task.sequence(),
+                                start,
+                                null
+                        )
                 );
+            }
 
-        return ScheduledTaskTimeline.fromSeconds(
-                task.orderId(),
-                task.orderItemId(),
-                task.foodItemId(),
-                task.resource(),
-                task.durationSeconds(),
-                task.sequence(),
-                startTime,
-                endTime
-        );
-    }
-
-    private void updateOrderReadyAt(
-            Map<Long, LocalDateTime> orderReadyAt,
-            ScheduledTaskTimeline task
-    ) {
-
-        if (task.orderId() == null) {
-            return;
+            markUnknown(task, unknownOrders);
         }
 
-        LocalDateTime previousReadyAt =
-                orderReadyAt.get(task.orderId());
-
-        if (previousReadyAt == null
-                || task.endTime().isAfter(previousReadyAt)) {
-
-            orderReadyAt.put(
-                    task.orderId(),
-                    task.endTime()
-            );
-        }
+        availableAt.put(resource, null);
     }
 
-    private Map<KitchenResourceType, ResourceTimeline>
-    buildResourceTimelines(
-            Map<KitchenResourceType, LocalDateTime>
-                    resourceAvailableAt,
-            Map<KitchenResourceType, List<ScheduledTaskTimeline>>
-                    timelineTasksByResource
+    private void addUnknownTask(
+            ScheduledResourceTask task,
+            KitchenResourceType resource,
+            Map<KitchenResourceType, List<ScheduledTaskTimeline>> timelines,
+            Set<Long> unknownOrders
     ) {
-
-        Map<KitchenResourceType, ResourceTimeline>
-                result =
-                new EnumMap<>(KitchenResourceType.class);
-
-        for (KitchenResourceType resource :
-                KitchenResourceType.values()) {
-
-            List<ScheduledTaskTimeline> tasks =
-                    timelineTasksByResource.get(resource);
-
-            result.put(
-                    resource,
-                    new ResourceTimeline(
+        if (task.isActiveExecution()) {
+            timelines.get(resource).add(
+                    ScheduledTaskTimeline.fromSeconds(
+                            task.orderId(),
+                            task.orderItemId(),
+                            task.foodItemId(),
                             resource,
-                            tasks,
-                            resourceAvailableAt.get(resource)
+                            task.durationSeconds(),
+                            task.sequence(),
+                            null,
+                            null
                     )
             );
         }
 
-        return result;
+        markUnknown(task, unknownOrders);
+    }
+
+    private void markFinite(
+            ScheduledResourceTask task,
+            LocalDateTime end,
+            Map<Long, Integer> finiteTaskCount,
+            Map<Long, LocalDateTime> latestFiniteCompletion
+    ) {
+        if (task.orderId() == null) {
+            return;
+        }
+
+        finiteTaskCount.merge(
+                task.orderId(),
+                1,
+                Integer::sum
+        );
+
+        latestFiniteCompletion.merge(
+                task.orderId(),
+                end,
+                (left, right) -> left.isAfter(right) ? left : right
+        );
+    }
+
+    private void markUnknown(
+            ScheduledResourceTask task,
+            Set<Long> unknownOrders
+    ) {
+        if (task.orderId() != null) {
+            unknownOrders.add(task.orderId());
+        }
+    }
+
+    private boolean isValidTask(ScheduledResourceTask task) {
+        return task != null
+                && task.resource() != null
+                && (
+                task.durationSeconds() > 0
+                        || task.isInProgress()
+                        || task.isDispatched()
+        );
+    }
+
+    private LocalDateTime safePlusSeconds(
+            LocalDateTime start,
+            long seconds
+    ) {
+        if (start == null || seconds < 0) {
+            return null;
+        }
+
+        try {
+            return start.plusSeconds(seconds);
+        } catch (DateTimeException | ArithmeticException exception) {
+            return null;
+        }
     }
 }

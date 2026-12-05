@@ -10,10 +10,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 @Service
@@ -111,6 +113,79 @@ public class PriorityService {
                 );
 
         return basePriority + resourceAdjustment;
+    }
+
+    public double calculateExecutionAwarePriority(
+            Order order,
+            int queueLoad,
+            List<SchedulingTask> orderTasks,
+            Map<KitchenResourceType, ResourceWorkload> resourceWorkloads,
+            Optional<ResourceBottleneck> bottleneck,
+            LocalDateTime referenceTime
+    ) {
+        if (order == null) {
+            throw new IllegalArgumentException("Order cannot be null");
+        }
+
+        Objects.requireNonNull(
+                referenceTime,
+                "referenceTime must not be null"
+        );
+
+        long waitingMinutes = 0L;
+
+        if (order.getCreatedAt() != null) {
+            try {
+                waitingMinutes = Math.max(
+                        0L,
+                        Duration.between(
+                                order.getCreatedAt(),
+                                referenceTime
+                        ).toMinutes()
+                );
+            } catch (DateTimeException | ArithmeticException exception) {
+                waitingMinutes = 0L;
+            }
+        }
+
+        long cappedWaiting = Math.min(waitingMinutes, 60L);
+
+        double waitingWeight = queueLoad >= 10 ? 0.3 : 0.7;
+        double prepWeight = queueLoad >= 10 ? 2.0 : 1.0;
+
+        long remainingSeconds = 0L;
+
+        if (orderTasks != null) {
+            for (SchedulingTask task : orderTasks) {
+                if (task == null || task.durationSeconds() <= 0) {
+                    continue;
+                }
+
+                remainingSeconds = Math.addExact(
+                        remainingSeconds,
+                        task.durationSeconds()
+                );
+            }
+        }
+
+        double remainingMinutes = remainingSeconds / 60.0;
+
+        double preparationFactor = remainingSeconds <= 0
+                ? 0.0
+                : prepWeight / Math.max(1.0, remainingMinutes);
+
+        double statusBoost = order.getStatus() == OrderStatus.PREPARING
+                ? 0.5
+                : 0.0;
+
+        return preparationFactor
+                + (cappedWaiting * waitingWeight)
+                + statusBoost
+                + calculateResourceAdjustment(
+                orderTasks,
+                resourceWorkloads,
+                bottleneck
+        );
     }
 
     private double calculateResourceAdjustment(

@@ -6,10 +6,13 @@ import com.smartcanteen.backend.dto.scheduling.ScheduledResourceTask;
 import com.smartcanteen.backend.dto.scheduling.SchedulingTask;
 import com.smartcanteen.backend.entity.KitchenResourceType;
 import com.smartcanteen.backend.entity.Order;
+import com.smartcanteen.backend.entity.TaskExecutionStatus;
 import com.smartcanteen.backend.service.scheduling.ResourceAwareSchedulingService;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -25,11 +28,10 @@ public class ResourceAwareSchedulingServiceImpl
             Map<Long, List<SchedulingTask>> tasksByOrderId,
             Optional<ResourceBottleneck> bottleneck
     ) {
-        Map<KitchenResourceType, List<ScheduledResourceTask>> queues =
-                initializeQueues();
+        Map<KitchenResourceType, List<QueueEntry>> entriesByResource =
+                initializeEntries();
 
-        Map<KitchenResourceType, Integer> nextSequenceByResource =
-                initializeSequences();
+        int insertion = 0;
 
         if (orders != null && tasksByOrderId != null) {
             for (Order order : orders) {
@@ -37,12 +39,69 @@ public class ResourceAwareSchedulingServiceImpl
                     continue;
                 }
 
-                addOrderTasksToResourceQueues(
-                        queues,
-                        nextSequenceByResource,
-                        tasksByOrderId.get(order.getId())
+                List<SchedulingTask> tasks =
+                        tasksByOrderId.get(order.getId());
+
+                if (tasks == null) {
+                    continue;
+                }
+
+                for (SchedulingTask task : tasks) {
+                    if (!isValidTask(task)) {
+                        continue;
+                    }
+
+                    long effectiveDuration = task.isOverdueActive()
+                            ? 0L
+                            : task.durationSeconds();
+
+                    entriesByResource
+                            .get(task.requiredResource())
+                            .add(
+                                    new QueueEntry(
+                                            task,
+                                            effectiveDuration,
+                                            insertion++
+                                    )
+                            );
+                }
+            }
+        }
+
+        Map<KitchenResourceType, List<ScheduledResourceTask>> queues =
+                new EnumMap<>(KitchenResourceType.class);
+
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
+            List<QueueEntry> entries = entriesByResource.get(resource);
+
+            if (entries.stream().anyMatch(
+                    entry -> entry.task().executionMetadata() != null
+            )) {
+                entries.sort(executionComparator());
+            }
+
+            List<ScheduledResourceTask> scheduledTasks = new ArrayList<>();
+            int sequence = 0;
+
+            for (QueueEntry entry : entries) {
+                sequence++;
+                SchedulingTask task = entry.task();
+
+                scheduledTasks.add(
+                        ScheduledResourceTask.fromSeconds(
+                                task.orderId(),
+                                task.orderItemId(),
+                                task.foodItemId(),
+                                resource,
+                                entry.effectiveDurationSeconds(),
+                                sequence,
+                                task.executionMetadata(),
+                                task.isOverdueActive()
+                        )
                 );
             }
+
+            queues.put(resource, scheduledTasks);
         }
 
         return new ResourceScheduleSnapshot(
@@ -52,71 +111,99 @@ public class ResourceAwareSchedulingServiceImpl
         );
     }
 
-    private Map<KitchenResourceType, List<ScheduledResourceTask>>
-    initializeQueues() {
-        Map<KitchenResourceType, List<ScheduledResourceTask>> queues =
+    private Map<KitchenResourceType, List<QueueEntry>> initializeEntries() {
+        Map<KitchenResourceType, List<QueueEntry>> result =
                 new EnumMap<>(KitchenResourceType.class);
 
         for (KitchenResourceType resource : KitchenResourceType.values()) {
-            queues.put(resource, new ArrayList<>());
+            result.put(resource, new ArrayList<>());
         }
 
-        return queues;
+        return result;
     }
 
-    private Map<KitchenResourceType, Integer> initializeSequences() {
-        Map<KitchenResourceType, Integer> sequences =
-                new EnumMap<>(KitchenResourceType.class);
-
-        for (KitchenResourceType resource : KitchenResourceType.values()) {
-            sequences.put(resource, 0);
-        }
-
-        return sequences;
-    }
-
-    private void addOrderTasksToResourceQueues(
-            Map<KitchenResourceType, List<ScheduledResourceTask>> queues,
-            Map<KitchenResourceType, Integer> nextSequenceByResource,
-            List<SchedulingTask> tasks
-    ) {
-        if (tasks == null || tasks.isEmpty()) {
-            return;
-        }
-
-        for (SchedulingTask task : tasks) {
-            if (!isValidTask(task)) {
-                continue;
-            }
-
-            KitchenResourceType resource = task.requiredResource();
-
-            int sequence =
-                    nextSequenceByResource.get(resource) + 1;
-
-            nextSequenceByResource.put(
-                    resource,
-                    sequence
+    private Comparator<QueueEntry> executionComparator() {
+        return (left, right) -> {
+            int rankComparison = Integer.compare(
+                    executionRank(left.task()),
+                    executionRank(right.task())
             );
 
-            queues.get(resource)
-                    .add(
-                            ScheduledResourceTask.fromSeconds(
-                                    task.orderId(),
-                                    task.orderItemId(),
-                                    task.foodItemId(),
-                                    resource,
-                                    task.durationSeconds(),
-                                    sequence
-                            )
-                    );
+            if (rankComparison != 0) {
+                return rankComparison;
+            }
+
+            if (executionRank(left.task()) >= 2) {
+                return Integer.compare(
+                        left.insertion(),
+                        right.insertion()
+                );
+            }
+
+            LocalDateTime leftTime = executionOrderingTime(left.task());
+            LocalDateTime rightTime = executionOrderingTime(right.task());
+
+            int timeComparison = Comparator.nullsLast(
+                    Comparator.<LocalDateTime>naturalOrder()
+            ).compare(leftTime, rightTime);
+
+            if (timeComparison != 0) {
+                return timeComparison;
+            }
+
+            int idComparison = Comparator.nullsLast(
+                    Comparator.<Long>naturalOrder()
+            ).compare(
+                    left.task().executionMetadata().executionId(),
+                    right.task().executionMetadata().executionId()
+            );
+
+            if (idComparison != 0) {
+                return idComparison;
+            }
+
+            return Integer.compare(
+                    left.insertion(),
+                    right.insertion()
+            );
+        };
+    }
+
+    private int executionRank(SchedulingTask task) {
+        TaskExecutionStatus status = task.executionStatus();
+
+        if (status == TaskExecutionStatus.IN_PROGRESS) {
+            return 0;
         }
+
+        if (status == TaskExecutionStatus.DISPATCHED) {
+            return 1;
+        }
+
+        return 2;
+    }
+
+    private LocalDateTime executionOrderingTime(SchedulingTask task) {
+        SchedulingTask.ExecutionMetadata metadata =
+                task.executionMetadata();
+
+        if (metadata == null) {
+            return null;
+        }
+
+        return metadata.status() == TaskExecutionStatus.IN_PROGRESS
+                ? metadata.startedAt()
+                : metadata.dispatchedAt();
     }
 
     private boolean isValidTask(SchedulingTask task) {
         return task != null
                 && task.requiredResource() != null
-                && task.durationSeconds() > 0;
+                && (
+                task.durationSeconds() > 0
+                        || task.isInProgress()
+                        || task.isDispatched()
+        );
     }
 
     private KitchenResourceType resolveBottleneckResource(
@@ -141,5 +228,12 @@ public class ResourceAwareSchedulingServiceImpl
         }
 
         return count;
+    }
+
+    private record QueueEntry(
+            SchedulingTask task,
+            long effectiveDurationSeconds,
+            int insertion
+    ) {
     }
 }

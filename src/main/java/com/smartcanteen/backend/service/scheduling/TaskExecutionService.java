@@ -57,6 +57,9 @@ public class TaskExecutionService {
 
     private final Clock clock;
 
+    @Value("${kitchen.task-execution.adaptive-scheduling.enabled:false}")
+    private boolean adaptiveSchedulingEnabled;
+
 
     @Autowired
     public TaskExecutionService(
@@ -112,6 +115,10 @@ public class TaskExecutionService {
     public boolean isEnabled() {
 
         return enabled;
+    }
+
+    public boolean isExecutionAwareSchedulingEnabled() {
+        return enabled && adaptiveSchedulingEnabled;
     }
 
 
@@ -470,7 +477,7 @@ public class TaskExecutionService {
             KitchenScheduleSnapshotResponseDTO snapshot
     ) {
 
-        if (!enabled) {
+        if (!enabled || isExecutionAwareSchedulingEnabled()) {
 
             return;
         }

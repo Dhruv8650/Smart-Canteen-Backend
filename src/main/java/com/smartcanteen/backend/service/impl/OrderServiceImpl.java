@@ -28,6 +28,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import com.smartcanteen.backend.service.scheduling.TaskExecutionService;
@@ -81,7 +82,8 @@ public class OrderServiceImpl implements OrderService {
             Map<KitchenResourceType, ResourceWorkload> resourceWorkloads,
             Optional<ResourceBottleneck> bottleneck,
             ResourceScheduleSnapshot resourceScheduleSnapshot,
-            ResourceTimelineSnapshot resourceTimelineSnapshot
+            ResourceTimelineSnapshot resourceTimelineSnapshot,
+            ExecutionAwareSchedulingContext schedulingContext
     ) {}
 
 
@@ -558,13 +560,19 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(
+            readOnly = true,
+            isolation = Isolation.REPEATABLE_READ
+    )
     public List<OrderResponseDTO> getKitchenOrdersSortedByPriority() {
         return buildKitchenQueueWithETA();
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(
+            readOnly = true,
+            isolation = Isolation.REPEATABLE_READ
+    )
     public List<OrderResponseDTO> buildKitchenQueueWithETA() {
 
         KitchenSchedulingCalculation calculation =
@@ -647,7 +655,10 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(
+            readOnly = true,
+            isolation = Isolation.REPEATABLE_READ
+    )
     public KitchenScheduleSnapshotResponseDTO getKitchenScheduleSnapshot() {
 
         KitchenSchedulingCalculation calculation =
@@ -673,6 +684,12 @@ public class OrderServiceImpl implements OrderService {
                 .filter(this::hasKitchenVisibleItems)
                 .toList();
 
+        ExecutionAwareSchedulingContext schedulingContext =
+                kitchenTaskDecompositionService.loadSchedulingContext(
+                        kitchenVisibleOrders,
+                        nowUtc
+                );
+
         Map<Long, List<SchedulingTask>> tasksByOrderId =
                 new HashMap<>();
 
@@ -681,22 +698,28 @@ public class OrderServiceImpl implements OrderService {
 
         PreparationTimeEstimateService.EstimateContext
                 estimateContext =
-                kitchenTaskDecompositionService
-                        .loadEstimateContext(
-                                kitchenVisibleOrders
-                        );
+                schedulingContext == null
+                        ? kitchenTaskDecompositionService
+                        .loadEstimateContext(kitchenVisibleOrders)
+                        : null;
 
         for (Order order : kitchenVisibleOrders) {
 
-            List<SchedulingTask> orderTasks =
-                    estimateContext == null
-                            ? kitchenTaskDecompositionService
-                            .decompose(order)
-                            : kitchenTaskDecompositionService
-                            .decompose(
-                                    order,
-                                    estimateContext
-                            );
+            List<SchedulingTask> orderTasks;
+
+            if (schedulingContext == null) {
+                orderTasks = estimateContext == null
+                        ? kitchenTaskDecompositionService.decompose(order)
+                        : kitchenTaskDecompositionService.decompose(
+                        order,
+                        estimateContext
+                );
+            } else {
+                orderTasks = kitchenTaskDecompositionService.decompose(
+                        order,
+                        schedulingContext
+                );
+            }
 
             tasksByOrderId.put(
                     order.getId(),
@@ -716,17 +739,31 @@ public class OrderServiceImpl implements OrderService {
                         resourceWorkloads
                 );
 
-        int queueLoad = kitchenVisibleOrders.size();
+        int queueLoad = schedulingContext == null
+                ? kitchenVisibleOrders.size()
+                : (int) tasksByOrderId.values()
+                .stream()
+                .filter(tasks -> tasks != null && !tasks.isEmpty())
+                .count();
 
         List<Order> sortedOrders = kitchenVisibleOrders.stream()
                 .peek(order -> {
-                    double priority =
-                            priorityService.calculatePriority(
+                    double priority = schedulingContext == null
+                            ? priorityService.calculatePriority(
+                            order,
+                            queueLoad,
+                            tasksByOrderId.get(order.getId()),
+                            resourceWorkloads,
+                            bottleneck
+                    )
+                            : priorityService
+                            .calculateExecutionAwarePriority(
                                     order,
                                     queueLoad,
                                     tasksByOrderId.get(order.getId()),
                                     resourceWorkloads,
-                                    bottleneck
+                                    bottleneck,
+                                    nowUtc
                             );
 
                     order.setPriorityScore(priority);
@@ -769,7 +806,8 @@ public class OrderServiceImpl implements OrderService {
                 resourceWorkloads,
                 bottleneck,
                 resourceScheduleSnapshot,
-                resourceTimelineSnapshot
+                resourceTimelineSnapshot,
+                schedulingContext
         );
     }
 
@@ -877,15 +915,31 @@ public class OrderServiceImpl implements OrderService {
         }
 
         return tasks.stream()
-                .map(task ->
-                        new KitchenDispatchTaskResponseDTO(
-                                task.orderId(),
-                                task.orderItemId(),
-                                task.foodItemId(),
-                                task.durationMinutes(),
-                                task.sequence()
-                        )
-                )
+                .map(task -> {
+                    KitchenDispatchTaskResponseDTO response =
+                            new KitchenDispatchTaskResponseDTO(
+                                    task.orderId(),
+                                    task.orderItemId(),
+                                    task.foodItemId(),
+                                    task.durationMinutes(),
+                                    task.sequence()
+                            );
+
+                    SchedulingTask.ExecutionMetadata metadata =
+                            task.executionMetadata();
+
+                    if (metadata != null) {
+                        response.setExecution(
+                                new KitchenTaskExecutionSummaryDTO(
+                                        metadata.executionId(),
+                                        metadata.status(),
+                                        metadata.resource()
+                                )
+                        );
+                    }
+
+                    return response;
+                })
                 .toList();
     }
 

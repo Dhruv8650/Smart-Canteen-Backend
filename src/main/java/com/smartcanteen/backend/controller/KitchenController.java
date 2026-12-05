@@ -67,7 +67,8 @@ public class KitchenController {
         KitchenScheduleSnapshotResponseDTO schedule =
                 orderService.getKitchenScheduleSnapshot();
 
-        if (taskExecutionService.isEnabled()) {
+        if (taskExecutionService.isEnabled()
+                && !taskExecutionService.isExecutionAwareSchedulingEnabled()) {
 
             taskExecutionService.enrichHttpSchedule(schedule);
         }

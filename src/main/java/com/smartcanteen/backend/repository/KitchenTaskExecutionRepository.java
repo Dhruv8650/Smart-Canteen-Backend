@@ -46,12 +46,14 @@ public interface KitchenTaskExecutionRepository
             select execution
             from KitchenTaskExecution execution
             join fetch execution.orderItem item
+            join fetch item.order parentOrder
             where item.id in :itemIds
               and execution.scheduleGeneration = (
                   select max(attempt.scheduleGeneration)
                   from KitchenTaskExecution attempt
                   where attempt.orderItem = execution.orderItem
               )
+            order by parentOrder.id, item.id
             """)
     List<KitchenTaskExecution> findLatestForItems(
             @Param("itemIds") Collection<Long> itemIds
