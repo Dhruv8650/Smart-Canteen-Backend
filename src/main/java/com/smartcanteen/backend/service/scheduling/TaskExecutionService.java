@@ -269,7 +269,7 @@ public class TaskExecutionService {
 
                         generation,
 
-                        task.durationMinutes() * 60L,
+                        task.durationSeconds(),
 
                         dispatchedAt
 

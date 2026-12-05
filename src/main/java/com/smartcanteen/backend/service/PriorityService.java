@@ -127,11 +127,11 @@ public class PriorityService {
             return 0.0;
         }
 
-        long totalDuration = 0;
+        long totalDurationSeconds = 0;
 
         double weightedPressure = 0.0;
 
-        long bottleneckDuration = 0;
+        long bottleneckDurationSeconds = 0;
 
         KitchenResourceType bottleneckResource =
                 bottleneck == null
@@ -154,13 +154,13 @@ public class PriorityService {
 
             if (task == null
                     || task.requiredResource() == null
-                    || task.durationMinutes() <= 0) {
+                    || task.durationSeconds() <= 0) {
 
                 continue;
             }
 
-            int duration =
-                    task.durationMinutes();
+            long durationSeconds =
+                    task.durationSeconds();
 
             ResourceWorkload workload =
                     resourceWorkloads.get(
@@ -172,19 +172,25 @@ public class PriorityService {
                             ? 0.0
                             : clamp01(workload.pressure());
 
-            totalDuration += duration;
+            totalDurationSeconds = Math.addExact(
+                    totalDurationSeconds,
+                    durationSeconds
+            );
 
             weightedPressure +=
-                    duration * pressure;
+                    durationSeconds * pressure;
 
             if (task.requiredResource()
                     == bottleneckResource) {
 
-                bottleneckDuration += duration;
+                bottleneckDurationSeconds = Math.addExact(
+                        bottleneckDurationSeconds,
+                        durationSeconds
+                );
             }
         }
 
-        if (totalDuration <= 0) {
+        if (totalDurationSeconds <= 0) {
             return 0.0;
         }
 
@@ -196,15 +202,15 @@ public class PriorityService {
          *       Σ(duration)
          */
         double orderResourcePressure =
-                weightedPressure / totalDuration;
+                weightedPressure / totalDurationSeconds;
 
         /*
          * Portion of this order's preparation work
          * that uses the current bottleneck resource.
          */
         double bottleneckShare =
-                bottleneckDuration
-                        / (double) totalDuration;
+                bottleneckDurationSeconds
+                        / (double) totalDurationSeconds;
 
         /*
          * Bounded additive adjustment.

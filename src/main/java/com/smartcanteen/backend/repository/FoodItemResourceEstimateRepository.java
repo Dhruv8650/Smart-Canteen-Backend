@@ -6,6 +6,8 @@ import com.smartcanteen.backend.entity.KitchenResourceType;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.Optional;
+import java.util.Collection;
+import java.util.List;
 
 import jakarta.persistence.LockModeType;
 
@@ -22,6 +24,16 @@ public interface FoodItemResourceEstimateRepository
     findByFoodItem_IdAndResource(
             Long foodItemId,
             KitchenResourceType resource
+    );
+
+    @Query("""
+        select estimate
+        from FoodItemResourceEstimate estimate
+        join fetch estimate.foodItem foodItem
+        where foodItem.id in :foodItemIds
+        """)
+    List<FoodItemResourceEstimate> findByFoodItem_IdIn(
+            @Param("foodItemIds") Collection<Long> foodItemIds
     );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

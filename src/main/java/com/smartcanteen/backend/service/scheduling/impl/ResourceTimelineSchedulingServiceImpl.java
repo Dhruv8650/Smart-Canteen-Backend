@@ -170,7 +170,7 @@ public class ResourceTimelineSchedulingServiceImpl
     ) {
         return task != null
                 && task.resource() != null
-                && task.durationMinutes() > 0;
+                && task.durationSeconds() > 0;
     }
 
     private ScheduledTaskTimeline createTimelineTask(
@@ -179,16 +179,16 @@ public class ResourceTimelineSchedulingServiceImpl
     ) {
 
         LocalDateTime endTime =
-                startTime.plusMinutes(
-                        task.durationMinutes()
+                startTime.plusSeconds(
+                        task.durationSeconds()
                 );
 
-        return new ScheduledTaskTimeline(
+        return ScheduledTaskTimeline.fromSeconds(
                 task.orderId(),
                 task.orderItemId(),
                 task.foodItemId(),
                 task.resource(),
-                task.durationMinutes(),
+                task.durationSeconds(),
                 task.sequence(),
                 startTime,
                 endTime

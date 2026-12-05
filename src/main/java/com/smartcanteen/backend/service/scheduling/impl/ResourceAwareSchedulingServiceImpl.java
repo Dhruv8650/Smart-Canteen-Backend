@@ -101,12 +101,12 @@ public class ResourceAwareSchedulingServiceImpl
 
             queues.get(resource)
                     .add(
-                            new ScheduledResourceTask(
+                            ScheduledResourceTask.fromSeconds(
                                     task.orderId(),
                                     task.orderItemId(),
                                     task.foodItemId(),
                                     resource,
-                                    task.durationMinutes(),
+                                    task.durationSeconds(),
                                     sequence
                             )
                     );
@@ -116,7 +116,7 @@ public class ResourceAwareSchedulingServiceImpl
     private boolean isValidTask(SchedulingTask task) {
         return task != null
                 && task.requiredResource() != null
-                && task.durationMinutes() > 0;
+                && task.durationSeconds() > 0;
     }
 
     private KitchenResourceType resolveBottleneckResource(

@@ -28,21 +28,27 @@ public record ResourceTimeline(
         );
     }
 
-    public int totalDurationMinutes() {
-        int total = 0;
+    public long totalDurationSeconds() {
+        long total = 0L;
 
         for (ScheduledTaskTimeline task : tasks) {
-            if (task == null || task.durationMinutes() <= 0) {
+            if (task == null || task.durationSeconds() <= 0) {
                 continue;
             }
 
             total = Math.addExact(
                     total,
-                    task.durationMinutes()
+                    task.durationSeconds()
             );
         }
 
         return total;
+    }
+
+    public int totalDurationMinutes() {
+        return SchedulingDuration.secondsToMinutesCeilingInt(
+                totalDurationSeconds()
+        );
     }
 
 }

@@ -41,9 +41,9 @@ public class ResourceBottleneckServiceImpl implements ResourceBottleneckService 
         ResourceWorkload workload = bestCandidate.workload();
 
         return Optional.of(
-                new ResourceBottleneck(
+                ResourceBottleneck.fromSeconds(
                         workload.resource(),
-                        workload.workloadMinutes(),
+                        workload.workloadSeconds(),
                         workload.congestion(),
                         workload.pressure()
                 )
@@ -54,7 +54,7 @@ public class ResourceBottleneckServiceImpl implements ResourceBottleneckService 
 
         if (workload == null
                 || workload.resource() == null
-                || workload.workloadMinutes() < 0) {
+                || workload.workloadSeconds() < 0) {
             return null;
         }
 
@@ -115,8 +115,8 @@ public class ResourceBottleneckServiceImpl implements ResourceBottleneckService 
             // 3. Higher workload wins.
             int workloadComparison =
                     Long.compare(
-                            workload.workloadMinutes(),
-                            other.workload.workloadMinutes()
+                            workload.workloadSeconds(),
+                            other.workload.workloadSeconds()
                     );
 
             if (workloadComparison != 0) {

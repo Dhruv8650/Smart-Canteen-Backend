@@ -679,11 +679,24 @@ public class OrderServiceImpl implements OrderService {
         List<SchedulingTask> allTasks =
                 new ArrayList<>();
 
+        PreparationTimeEstimateService.EstimateContext
+                estimateContext =
+                kitchenTaskDecompositionService
+                        .loadEstimateContext(
+                                kitchenVisibleOrders
+                        );
+
         for (Order order : kitchenVisibleOrders) {
 
             List<SchedulingTask> orderTasks =
-                    kitchenTaskDecompositionService
-                            .decompose(order);
+                    estimateContext == null
+                            ? kitchenTaskDecompositionService
+                            .decompose(order)
+                            : kitchenTaskDecompositionService
+                            .decompose(
+                                    order,
+                                    estimateContext
+                            );
 
             tasksByOrderId.put(
                     order.getId(),

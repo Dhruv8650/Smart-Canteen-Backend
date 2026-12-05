@@ -14,7 +14,7 @@ import java.util.Map;
 @Service
 public class ResourceWorkloadServiceImpl implements ResourceWorkloadService {
 
-    private final int planningWindowMinutes;
+    private final long planningWindowSeconds;
 
     public ResourceWorkloadServiceImpl(
             @Value("${app.scheduling.planning-window-minutes:30}")
@@ -26,7 +26,11 @@ public class ResourceWorkloadServiceImpl implements ResourceWorkloadService {
             );
         }
 
-        this.planningWindowMinutes = planningWindowMinutes;
+        this.planningWindowSeconds =
+                Math.multiplyExact(
+                        (long) planningWindowMinutes,
+                        60L
+                );
     }
 
     @Override
@@ -64,16 +68,21 @@ public class ResourceWorkloadServiceImpl implements ResourceWorkloadService {
             return;
         }
 
-        int durationMinutes = task.durationMinutes();
+        long durationSeconds = task.durationSeconds();
 
-        if (durationMinutes <= 0) {
+        if (durationSeconds <= 0) {
             return;
         }
 
-        workloadByResource.merge(
-                task.requiredResource(),
-                (long) durationMinutes,
-                Long::sum
+        KitchenResourceType resource = task.requiredResource();
+        long previous = workloadByResource.getOrDefault(resource, 0L);
+
+        workloadByResource.put(
+                resource,
+                Math.addExact(
+                        previous,
+                        durationSeconds
+                )
         );
     }
 
@@ -85,19 +94,19 @@ public class ResourceWorkloadServiceImpl implements ResourceWorkloadService {
 
         for (KitchenResourceType resource : KitchenResourceType.values()) {
 
-            long workloadMinutes =
+            long workloadSeconds =
                     workloadByResource.getOrDefault(resource, 0L);
 
             double congestion =
-                    calculateCongestion(workloadMinutes);
+                    calculateCongestion(workloadSeconds);
 
             double pressure = congestion;
 
             result.put(
                     resource,
-                    new ResourceWorkload(
+                    ResourceWorkload.fromSeconds(
                             resource,
-                            workloadMinutes,
+                            workloadSeconds,
                             congestion,
                             pressure
                     )
@@ -107,10 +116,10 @@ public class ResourceWorkloadServiceImpl implements ResourceWorkloadService {
         return result;
     }
 
-    private double calculateCongestion(long workloadMinutes) {
+    private double calculateCongestion(long workloadSeconds) {
 
         double rawCongestion =
-                workloadMinutes / (double) planningWindowMinutes;
+                workloadSeconds / (double) planningWindowSeconds;
 
         return Math.max(
                 0.0,
