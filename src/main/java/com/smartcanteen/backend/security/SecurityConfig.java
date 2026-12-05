@@ -63,9 +63,10 @@ public class SecurityConfig {
                                 "/ws-orders/**",
                                 "/topic/**",
                                 "/ws/**",
-                                "/test/**",
                                 "/canteen"
                         ).permitAll()
+
+                        .requestMatchers("/test/**").denyAll()
 
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 

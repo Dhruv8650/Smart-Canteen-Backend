@@ -1,6 +1,10 @@
 package com.smartcanteen.backend.repository;
 
+import com.smartcanteen.backend.dto.response.scheduling.KitchenDispatchTaskResponseDTO;
+import com.smartcanteen.backend.dto.response.scheduling.KitchenOrderReadyTimeResponseDTO;
+import com.smartcanteen.backend.dto.response.scheduling.KitchenResourceScheduleResponseDTO;
 import com.smartcanteen.backend.dto.response.scheduling.KitchenScheduleSnapshotResponseDTO;
+import com.smartcanteen.backend.dto.response.scheduling.KitchenTimelineTaskResponseDTO;
 import com.smartcanteen.backend.dto.response.OrderResponseDTO;
 import com.smartcanteen.backend.entity.FoodCategory;
 import com.smartcanteen.backend.entity.FoodItem;
@@ -56,11 +60,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -72,6 +78,7 @@ import static com.smartcanteen.backend.entity.KitchenResourceType.GRILL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -276,14 +283,31 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
         Long secondItemId = fixture.items().get(1).getId();
 
         clock.set(BASE);
-        Long executionId = inTransaction(() -> taskExecution.dispatch(
-                fixture.order().getId(),
-                firstItemId,
-                null
-        ).execution().id());
+        CountDownLatch dispatchPublication = publicationLatch(2);
+        TaskExecutionService.DispatchResult firstDispatch = inTransaction(
+                () -> taskExecution.dispatch(
+                        fixture.order().getId(),
+                        firstItemId,
+                        null
+                )
+        );
+        Long executionId = firstDispatch.execution().id();
+        assertTrue(dispatchPublication.await(10, TimeUnit.SECONDS));
+        assertTrue(firstDispatch.created());
+        assertEquals(TaskExecutionStatus.DISPATCHED, firstDispatch.execution().status());
+        assertEquals(300L, firstDispatch.execution().predictedDurationSeconds());
+        assertEquals(1, firstDispatch.execution().quantity());
+        assertEquals(fixture.food().getId(), firstDispatch.execution().foodItemId());
+        assertEquals(GRILL, firstDispatch.execution().resource());
 
-        CountDownLatch published = publicationLatch(2);
+        KitchenTaskExecution dispatched = executions.findById(executionId)
+                .orElseThrow();
+        assertEquals(TaskExecutionStatus.DISPATCHED, dispatched.getStatus());
+        assertEquals(300L, dispatched.getPredictedDurationSeconds());
+        assertEquals(1, dispatched.getQuantity());
 
+        reset(messagingTemplate, coordinator);
+        CountDownLatch startPublication = publicationLatch(2);
         inTransaction(() -> {
             taskExecution.transition(
                     fixture.order().getId(),
@@ -291,7 +315,18 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
                     executionId,
                     TaskExecutionStatus.IN_PROGRESS
             );
-            clock.advanceSeconds(60);
+            return null;
+        });
+        assertTrue(startPublication.await(10, TimeUnit.SECONDS));
+        assertEquals(
+                TaskExecutionStatus.IN_PROGRESS,
+                executions.findById(executionId).orElseThrow().getStatus()
+        );
+
+        reset(messagingTemplate, coordinator);
+        PublicationCapture completionPublication = capturePublications();
+        clock.advanceSeconds(60);
+        inTransaction(() -> {
             taskExecution.transition(
                     fixture.order().getId(),
                     firstItemId,
@@ -300,13 +335,16 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
             );
             return null;
         });
-
-        assertTrue(published.await(10, TimeUnit.SECONDS));
+        assertTrue(completionPublication.published().await(10, TimeUnit.SECONDS));
 
         KitchenTaskExecution completed = executions.findById(executionId)
                 .orElseThrow();
         assertEquals(TaskExecutionStatus.COMPLETED, completed.getStatus());
         assertEquals(60L, completed.getActualDurationSeconds());
+        assertTrue(completed.isHistoricalSample());
+        assertNotNull(completed.getAdaptiveEstimateAppliedAt());
+        assertEquals(300L, completed.getPredictedDurationSeconds());
+        assertEquals(1, completed.getQuantity());
 
         assertEquals(
                 240L,
@@ -317,43 +355,88 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
         );
 
         KitchenScheduleSnapshotResponseDTO snapshot =
-                orderService.getKitchenScheduleSnapshot();
+                completionPublication.schedules().stream()
+                        .findFirst()
+                        .orElseThrow();
         assertNotNull(snapshot);
-        assertTrue(
-                snapshot.getResources().stream()
-                        .flatMap(resource -> resource.getDispatchQueue().stream())
-                        .noneMatch(task -> executionId.equals(
-                                task.getExecution() == null
-                                        ? null
-                                        : task.getExecution().id()
-                        ))
-        );
-        var grill = snapshot.getResources().stream()
+        KitchenResourceScheduleResponseDTO grill = snapshot.getResources().stream()
                 .filter(resource -> resource.getResource() == GRILL)
                 .findFirst()
                 .orElseThrow();
         assertEquals(4L, grill.getWorkloadMinutes());
         assertEquals(4, grill.getTotalDurationMinutes());
-        assertEquals(
-                4,
-                grill.getDispatchQueue().stream()
-                        .filter(task -> secondItemId.equals(
-                                task.getOrderItemId()
-                        ))
-                        .findFirst()
-                        .orElseThrow()
-                        .getDurationMinutes()
-        );
-        assertFalse(grill.getTimeline().isEmpty());
-        assertTrue(
-                snapshot.getOrderReadyTimes().stream()
-                        .anyMatch(ready -> fixture.order().getId().equals(
-                                ready.getOrderId()
-                        ))
-        );
-        assertTrue(secondItemId > 0);
-    }
+        KitchenDispatchTaskResponseDTO remainingTask = grill.getDispatchQueue()
+                .stream()
+                .filter(task -> secondItemId.equals(task.getOrderItemId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(4, remainingTask.getDurationMinutes());
+        assertTrue(grill.getDispatchQueue().stream()
+                .noneMatch(task -> executionId.equals(task.getExecution() == null
+                        ? null : task.getExecution().id())));
+        assertNull(remainingTask.getExecution());
 
+        assertFalse(grill.getTimeline().isEmpty());
+        KitchenTimelineTaskResponseDTO timelineTask = grill.getTimeline().stream()
+                .filter(task -> secondItemId.equals(task.getOrderItemId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(snapshot.getScheduledAt(), timelineTask.getStartTime());
+        assertEquals(fixture.food().getId(), timelineTask.getFoodItemId());
+        assertEquals(
+                240L,
+                Duration.between(
+                        timelineTask.getStartTime(),
+                        timelineTask.getEndTime()
+                ).getSeconds()
+        );
+        assertEquals(
+                timelineTask.getStartTime().plusSeconds(240),
+                timelineTask.getEndTime()
+        );
+        assertEquals(timelineTask.getEndTime(), grill.getAvailableAt());
+        KitchenOrderReadyTimeResponseDTO ready = snapshot.getOrderReadyTimes()
+                .stream()
+                .filter(value -> fixture.order().getId().equals(value.getOrderId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(timelineTask.getEndTime(), ready.getReadyAt());
+        assertTrue(secondItemId > 0);
+        assertTrue(completionPublication.queues().stream()
+                .flatMap(List::stream)
+                .anyMatch(order -> fixture.order().getId().equals(order.getId())
+                        && timelineTask.getEndTime().equals(
+                        order.getResourceAwareEstimatedReadyAt()
+                )));
+
+        reset(messagingTemplate, coordinator);
+        PublicationCapture futureDispatchPublication = capturePublications();
+        TaskExecutionService.DispatchResult secondDispatch = inTransaction(
+                () -> taskExecution.dispatch(
+                        fixture.order().getId(),
+                        secondItemId,
+                        null
+                )
+        );
+        assertTrue(futureDispatchPublication.published().await(10, TimeUnit.SECONDS));
+        assertTrue(secondDispatch.created());
+        KitchenTaskExecution futureExecution = executions.findById(
+                secondDispatch.execution().id()
+        ).orElseThrow();
+        assertEquals(240L, futureExecution.getPredictedDurationSeconds());
+        assertEquals(fixture.food().getId(), secondDispatch.execution().foodItemId());
+        assertEquals(GRILL, secondDispatch.execution().resource());
+        assertEquals(300L, executions.findById(executionId).orElseThrow()
+                .getPredictedDurationSeconds());
+        assertTrue(futureDispatchPublication.schedules().stream()
+                .flatMap(schedule -> schedule.getResources().stream())
+                .flatMap(resource -> resource.getDispatchQueue().stream())
+                .anyMatch(task -> secondItemId.equals(task.getOrderItemId())
+                        && task.getExecution() != null
+                        && secondDispatch.execution().id().equals(
+                        task.getExecution().id()
+                )));
+    }
     @Test
     void rolledBackCompletionPreservesExecutionAndEstimate()
             throws Exception {
@@ -574,6 +657,65 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
     }
 
     @Test
+    void successiveCompletedObservationsUpdateEstimateAndNextDispatch()
+            throws Exception {
+        Fixture fixture = fixture(4);
+        clock.set(BASE);
+
+        CompletedObservation executionA = completeObservation(
+                fixture, fixture.items().get(0).getId(), 60L
+        );
+        assertObservation(fixture, executionA, 300L, 60L, 240L);
+
+        CompletedObservation executionB = completeObservation(
+                fixture, fixture.items().get(1).getId(), 120L
+        );
+        assertObservation(fixture, executionB, 240L, 120L, 210L);
+
+        CompletedObservation executionC = completeObservation(
+                fixture, fixture.items().get(2).getId(), 250L
+        );
+        assertObservation(fixture, executionC, 210L, 250L, 220L);
+
+        TaskExecutionService.DispatchResult executionDDispatch = inTransaction(
+                () -> taskExecution.dispatch(
+                        fixture.order().getId(),
+                        fixture.items().get(3).getId(),
+                        null
+                )
+        );
+        Long executionDId = executionDDispatch.execution().id();
+        KitchenTaskExecution executionD = executions.findById(executionDId)
+                .orElseThrow();
+        assertEquals(220L, executionD.getPredictedDurationSeconds());
+        assertEquals(fixture.food().getId(), executionDDispatch.execution().foodItemId());
+        assertEquals(GRILL, executionDDispatch.execution().resource());
+        Long executionAId = executionA.id();
+        LocalDateTime appliedAt = executions.findById(executionAId)
+                .orElseThrow().getAdaptiveEstimateAppliedAt();
+        inTransaction(() -> {
+            taskExecution.transition(
+                    fixture.order().getId(),
+                    fixture.items().get(0).getId(),
+                    executionAId,
+                    TaskExecutionStatus.COMPLETED
+            );
+            return null;
+        });
+        KitchenTaskExecution replayed = executions.findById(executionAId)
+                .orElseThrow();
+        assertEquals(300L, replayed.getPredictedDurationSeconds());
+        assertEquals(60L, replayed.getActualDurationSeconds());
+        assertEquals(appliedAt, replayed.getAdaptiveEstimateAppliedAt());
+        assertEquals(
+                220L,
+                estimates.findByFoodItem_IdAndResource(
+                        fixture.food().getId(),
+                        GRILL
+                ).orElseThrow().getPreparationEstimateSeconds()
+        );
+    }
+    @Test
     void orderAndExecutionEventsUseTheSameCoordinator() {
         Fixture fixture = fixture(1);
         reset(coordinator);
@@ -679,6 +821,114 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
         }
     }
 
+    private CompletedObservation completeObservation(
+            Fixture fixture,
+            Long itemId,
+            long actualDurationSeconds
+    ) {
+        TaskExecutionService.DispatchResult dispatch = inTransaction(
+                () -> taskExecution.dispatch(
+                        fixture.order().getId(),
+                        itemId,
+                        null
+                )
+        );
+        Long executionId = dispatch.execution().id();
+        long predictedDurationSeconds = dispatch.execution()
+                .predictedDurationSeconds();
+        inTransaction(() -> {
+            taskExecution.transition(
+                    fixture.order().getId(),
+                    itemId,
+                    executionId,
+                    TaskExecutionStatus.IN_PROGRESS
+            );
+            return null;
+        });
+        clock.advanceSeconds(actualDurationSeconds);
+        inTransaction(() -> {
+            taskExecution.transition(
+                    fixture.order().getId(),
+                    itemId,
+                    executionId,
+                    TaskExecutionStatus.COMPLETED
+            );
+            return null;
+        });
+        return new CompletedObservation(
+                executionId,
+                predictedDurationSeconds,
+                actualDurationSeconds,
+                estimates.findByFoodItem_IdAndResource(
+                        fixture.food().getId(),
+                        GRILL
+                ).orElseThrow().getPreparationEstimateSeconds()
+        );
+    }
+
+    private void assertObservation(
+            Fixture fixture,
+            CompletedObservation observation,
+            long predictedDurationSeconds,
+            long actualDurationSeconds,
+            long learnedEstimateSeconds
+    ) {
+        KitchenTaskExecution execution = executions.findById(observation.id())
+                .orElseThrow();
+        assertEquals(predictedDurationSeconds, observation.predicted());
+        assertEquals(actualDurationSeconds, observation.actual());
+        assertEquals(predictedDurationSeconds,
+                execution.getPredictedDurationSeconds());
+        assertEquals(actualDurationSeconds,
+                execution.getActualDurationSeconds());
+        assertEquals(TaskExecutionStatus.COMPLETED, execution.getStatus());
+        assertTrue(execution.isHistoricalSample());
+        assertNotNull(execution.getAdaptiveEstimateAppliedAt());
+        assertEquals(
+                fixture.food().getId(),
+                jdbc.queryForObject(
+                        "select food_item_id from kitchen_task_executions where id = ?",
+                        Long.class,
+                        observation.id()
+                )
+        );
+        assertEquals(
+                "GRILL",
+                jdbc.queryForObject(
+                        "select resource from kitchen_task_executions where id = ?",
+                        String.class,
+                        observation.id()
+                )
+        );
+        assertEquals(learnedEstimateSeconds, observation.learnedEstimate());
+    }
+
+    private PublicationCapture capturePublications() {
+        CountDownLatch published = new CountDownLatch(2);
+        ConcurrentLinkedQueue<KitchenScheduleSnapshotResponseDTO> schedules =
+                new ConcurrentLinkedQueue<>();
+        ConcurrentLinkedQueue<List<OrderResponseDTO>> queues =
+                new ConcurrentLinkedQueue<>();
+        doAnswer(invocation -> {
+            String destination = invocation.getArgument(0);
+            Object payload = invocation.getArgument(1);
+            if (KitchenSchedulePublicationCoordinator.KITCHEN_SCHEDULE_TOPIC
+                    .equals(destination)) {
+                schedules.add((KitchenScheduleSnapshotResponseDTO) payload);
+            } else if (KitchenSchedulePublicationCoordinator.KITCHEN_ORDERS_TOPIC
+                    .equals(destination)) {
+                @SuppressWarnings("unchecked")
+                List<OrderResponseDTO> queue = (List<OrderResponseDTO>) payload;
+                queues.add(queue);
+            }
+            published.countDown();
+            return null;
+        }).when(messagingTemplate).convertAndSend(
+                anyString(),
+                org.mockito.ArgumentMatchers.<Object>any()
+        );
+        return new PublicationCapture(published, schedules, queues);
+    }
     private CountDownLatch publicationLatch(int count) {
         CountDownLatch latch = new CountDownLatch(count);
         doAnswer(invocation -> {
@@ -757,6 +1007,20 @@ class Phase13CExecutionAwareSchedulingPersistenceTest {
         }
     }
 
+    private record CompletedObservation(
+            Long id,
+            long predicted,
+            long actual,
+            long learnedEstimate
+    ) {
+    }
+
+    private record PublicationCapture(
+            CountDownLatch published,
+            ConcurrentLinkedQueue<KitchenScheduleSnapshotResponseDTO> schedules,
+            ConcurrentLinkedQueue<List<OrderResponseDTO>> queues
+    ) {
+    }
     private record Fixture(
             Order order,
             List<OrderItem> items,
