@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "phase-e2-experiment-metadata-v1",
+  "type": "object",
+  "required": ["experimentId", "scenarioId", "traceId", "seed", "sourceCommit", "schemaVersion", "generatorVersion", "counts", "checksums"],
+  "properties": {
+    "experimentId": {"type": "string"},
+    "scenarioId": {"type": "string"},
+    "traceId": {"type": "string"},
+    "seed": {"type": "integer"},
+    "sourceCommit": {"type": "string"},
+    "schemaVersion": {"type": "string"},
+    "generatorVersion": {"type": "string"},
+    "counts": {
+      "type": "object",
+      "required": ["totalOrders", "warmupOrders", "measuredOrders", "totalTasks", "measuredTasks", "totalQuantity"],
+      "properties": {
+        "totalOrders": {"type": "integer", "minimum": 1},
+        "warmupOrders": {"type": "integer", "minimum": 0},
+        "measuredOrders": {"type": "integer", "minimum": 1},
+        "totalTasks": {"type": "integer", "minimum": 1},
+        "measuredTasks": {"type": "integer", "minimum": 1},
+        "totalQuantity": {"type": "integer", "minimum": 1}
+      }
+    },
+    "checksums": {
+      "type": "object",
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }
+  }
+}

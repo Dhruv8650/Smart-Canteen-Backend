@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "e2-v1",
+  "models": [
+    {
+      "id": "M1",
+      "name": "Conventional static experimental baseline",
+      "taskExecutionEnabled": false,
+      "adaptiveEstimationEnabled": false,
+      "adaptiveSchedulingEnabled": false,
+      "resourceAwarePriority": false,
+      "executionAwareRemainingWork": false,
+      "adaptiveLearning": false,
+      "adapterRequired": true,
+      "notes": "Test-only conventional scheduling adapter. Production flags alone do not disable the resource-aware OrderService path."
+    },
+    {
+      "id": "M2",
+      "name": "Static resource-aware scheduling",
+      "taskExecutionEnabled": false,
+      "adaptiveEstimationEnabled": false,
+      "adaptiveSchedulingEnabled": false,
+      "resourceAwarePriority": true,
+      "executionAwareRemainingWork": false,
+      "adaptiveLearning": false,
+      "adapterRequired": false,
+      "notes": "Uses fallback durations, resource workload, congestion, bottleneck, priority, queue and timeline services."
+    },
+    {
+      "id": "M3",
+      "name": "Static execution-aware resource scheduling",
+      "taskExecutionEnabled": true,
+      "adaptiveEstimationEnabled": false,
+      "adaptiveSchedulingEnabled": true,
+      "resourceAwarePriority": true,
+      "executionAwareRemainingWork": true,
+      "adaptiveLearning": false,
+      "adapterRequired": false,
+      "notes": "Seed isolated initial estimates and prevent learned-estimate contamination between runs."
+    },
+    {
+      "id": "M4",
+      "name": "Adaptive execution-aware scheduling",
+      "taskExecutionEnabled": true,
+      "adaptiveEstimationEnabled": true,
+      "adaptiveSchedulingEnabled": true,
+      "resourceAwarePriority": true,
+      "executionAwareRemainingWork": true,
+      "adaptiveLearning": true,
+      "adapterRequired": false,
+      "notes": "Existing production mechanism with historical feedback and bounded adaptive preparation estimates."
+    }
+  ],
+  "adaptiveEstimation": {
+    "learningRate": 0.25,
+    "maxErrorSeconds": 300,
+    "minEstimateSeconds": 1,
+    "maxEstimateSeconds": 7200
+  }
+}
