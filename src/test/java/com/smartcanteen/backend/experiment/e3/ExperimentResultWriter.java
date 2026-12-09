@@ -26,6 +26,16 @@ public final class ExperimentResultWriter {
             DiscreteEventKitchenSimulator.SimulationResult simulation,
             Path directory
     ) throws IOException {
+        return write(workload, replay, simulation, directory, List.of());
+    }
+
+    public ResultOutput write(
+            ExperimentWorkload workload,
+            PredictionReplayRunner.ReplayResult replay,
+            DiscreteEventKitchenSimulator.SimulationResult simulation,
+            Path directory,
+            List<OrderEtaObservation> orderEtaObservations
+    ) throws IOException {
         Files.createDirectories(directory);
         Path prediction = directory.resolve("task-prediction.csv");
         Path execution = directory.resolve("execution-observation.csv");
@@ -34,15 +44,24 @@ public final class ExperimentResultWriter {
         Path queueLengths = directory.resolve("queue-length.csv");
         Path summary = directory.resolve("run-summary.json");
         Path manifest = directory.resolve("run-manifest.json");
+        Path orderEta = directory.resolve("order-eta-observation.csv");
+        Path orderEtaMetrics = directory.resolve("order-eta-metrics.csv");
 
         writePredictions(prediction, replay.observations());
         writeExecution(execution, simulation.taskIntervals());
         writeEta(eta, simulation.taskIntervals());
         writeResourceIntervals(resourceIntervals, simulation.taskIntervals());
         writeQueueLengths(queueLengths, simulation.queueObservations());
+        if (!orderEtaObservations.isEmpty()) {
+            writeOrderEta(orderEta, orderEtaObservations);
+            writeOrderEtaMetrics(orderEtaMetrics, orderEtaObservations);
+        }
 
         Map<String, Object> summaryValue = new LinkedHashMap<>();
-        summaryValue.put("schemaVersion", SCHEMA_VERSION);
+        summaryValue.put(
+                "schemaVersion",
+                orderEtaObservations.isEmpty() ? SCHEMA_VERSION : "e4-results-v2"
+        );
         summaryValue.put("experimentId", workload.experimentId());
         summaryValue.put("scenarioId", workload.scenarioId());
         summaryValue.put("traceId", workload.traceId());
@@ -56,7 +75,7 @@ public final class ExperimentResultWriter {
         summaryValue.put("warmupOrders", workload.warmupOrders());
         summaryValue.put("measuredOrders", workload.measuredOrders());
         summaryValue.put("sourceCommit", workload.sourceCommit());
-        summaryValue.put("experimentalBaselineCommit", "446cfd3");
+        summaryValue.put("experimentalBaselineCommit", "e08f8c1");
         summaryValue.put("experimentalSourceState", "UNCOMMITTED_WORKTREE");
         summaryValue.put("workloadSchemaVersion", workload.schemaVersion());
         Map<String, Object> resourceMetrics = new LinkedHashMap<>();
@@ -86,21 +105,69 @@ public final class ExperimentResultWriter {
         sourceChecksums.put("eta-observation.csv", sha256(eta));
         sourceChecksums.put("resource-interval.csv", sha256(resourceIntervals));
         sourceChecksums.put("queue-length.csv", sha256(queueLengths));
+        if (!orderEtaObservations.isEmpty()) {
+            sourceChecksums.put("order-eta-observation.csv", sha256(orderEta));
+            sourceChecksums.put("order-eta-metrics.csv", sha256(orderEtaMetrics));
+        }
         summaryValue.put("checksums", sourceChecksums);
+        summaryValue.put("orderEtaCheckpoints", orderEtaObservations.isEmpty()
+                ? List.of()
+                : List.of(
+                "ORDER_ARRIVAL",
+                "FIRST_DISPATCH",
+                "FIRST_START",
+                "NON_FINAL_COMPLETION"
+        ));
+        Map<String, EtaMetrics.CheckpointMetrics> etaMetrics = new LinkedHashMap<>();
+        for (OrderEtaObservation.Checkpoint checkpoint
+                : OrderEtaObservation.Checkpoint.values()) {
+            etaMetrics.put(
+                    checkpoint.name(),
+                    EtaMetrics.forCheckpoint(
+                            orderEtaObservations,
+                            checkpoint,
+                            "MEASURED"
+                    )
+            );
+        }
+        summaryValue.put("orderEtaMetrics", etaMetrics);
+        Map<String, Map<String, Double>> queueMetrics = new LinkedHashMap<>();
+        for (KitchenResourceType resource : KitchenResourceType.values()) {
+            queueMetrics.put(resource.name(), Map.of(
+                    "eventObservationMean", EtaMetrics.eventObservationMean(
+                            simulation.queueObservations(),
+                            resource,
+                            0L,
+                            makespan
+                    ),
+                    "timeWeightedMean", EtaMetrics.timeWeightedMean(
+                            simulation.queueObservations(),
+                            resource,
+                            0L,
+                            makespan
+                    )
+            ));
+        }
+        summaryValue.put("queueMetrics", queueMetrics);
         new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(
                 summary.toFile(),
                 summaryValue
         );
 
         Map<String, Object> manifestValue = new LinkedHashMap<>();
-        manifestValue.put("schemaVersion", "e3-run-manifest-v1");
+        manifestValue.put(
+                "schemaVersion",
+                orderEtaObservations.isEmpty()
+                        ? "e3-run-manifest-v1"
+                        : "e4-run-manifest-v2"
+        );
         manifestValue.put("experimentId", workload.experimentId());
         manifestValue.put("scenarioId", workload.scenarioId());
         manifestValue.put("traceId", workload.traceId());
         manifestValue.put("seed", workload.seed());
         manifestValue.put("model", replay.model().name());
         manifestValue.put("sourceCommit", workload.sourceCommit());
-        manifestValue.put("experimentalBaselineCommit", "446cfd3");
+        manifestValue.put("experimentalBaselineCommit", "e08f8c1");
         manifestValue.put("experimentalSourceState", "UNCOMMITTED_WORKTREE");
         manifestValue.put("generatorSchemaVersion", workload.schemaVersion());
         manifestValue.put("warmupOrders", workload.warmupOrders());
@@ -130,7 +197,9 @@ public final class ExperimentResultWriter {
                         resourceIntervals,
                         queueLengths,
                         summary,
-                        manifest
+                        manifest,
+                        orderEtaObservations.isEmpty() ? null : orderEta,
+                        orderEtaObservations.isEmpty() ? null : orderEtaMetrics
                 )
         );
     }
@@ -142,7 +211,9 @@ public final class ExperimentResultWriter {
             Path resourceIntervals,
             Path queueLengths,
             Path summary,
-            Path manifest
+            Path manifest,
+            Path orderEta,
+            Path orderEtaMetrics
     ) throws IOException {
         Map<String, String> result = new LinkedHashMap<>();
         result.put("task-prediction.csv", sha256(prediction));
@@ -152,7 +223,83 @@ public final class ExperimentResultWriter {
         result.put("queue-length.csv", sha256(queueLengths));
         result.put("run-summary.json", sha256(summary));
         result.put("run-manifest.json", sha256(manifest));
+        if (orderEta != null) {
+            result.put("order-eta-observation.csv", sha256(orderEta));
+            result.put("order-eta-metrics.csv", sha256(orderEtaMetrics));
+        }
         return Collections.unmodifiableMap(result);
+    }
+
+    private void writeOrderEta(
+            Path path,
+            List<OrderEtaObservation> observations
+    ) throws IOException {
+        StringBuilder output = new StringBuilder();
+        appendRow(output,
+                "scenario_id", "seed", "model", "trace_id", "order_id",
+                "cohort", "checkpoint", "checkpoint_sequence",
+                "observed_at_seconds", "predicted_order_ready_seconds",
+                "actual_order_completion_seconds", "forecast_available",
+                "unavailability_reason", "signed_eta_error_seconds",
+                "absolute_eta_error_seconds"
+        );
+        for (OrderEtaObservation observation : observations) {
+            appendRow(output,
+                    observation.scenarioId(),
+                    Long.toString(observation.seed()),
+                    observation.model().name(),
+                    observation.traceId(),
+                    observation.orderId(),
+                    observation.cohort(),
+                    observation.checkpoint().name(),
+                    Integer.toString(observation.checkpointSequence()),
+                    Long.toString(observation.observedAtSeconds()),
+                    nullable(observation.predictedOrderReadySeconds()),
+                    nullable(observation.actualOrderCompletionSeconds()),
+                    Boolean.toString(observation.forecastAvailable()),
+                    nullable(observation.unavailabilityReason()),
+                    nullable(observation.signedErrorSeconds()),
+                    nullable(observation.absoluteErrorSeconds())
+            );
+        }
+        Files.writeString(path, output.toString(), StandardCharsets.UTF_8);
+    }
+
+    private void writeOrderEtaMetrics(
+            Path path,
+            List<OrderEtaObservation> observations
+    ) throws IOException {
+        StringBuilder output = new StringBuilder();
+        appendRow(output,
+                "checkpoint", "eligible_forecasts", "available_forecasts",
+                "mae_seconds", "rmse_seconds", "mean_signed_error_seconds",
+                "median_absolute_error_seconds", "p95_absolute_error_seconds",
+                "coverage"
+        );
+        for (OrderEtaObservation.Checkpoint checkpoint
+                : OrderEtaObservation.Checkpoint.values()) {
+            EtaMetrics.CheckpointMetrics metrics = EtaMetrics.forCheckpoint(
+                    observations,
+                    checkpoint,
+                    "MEASURED"
+            );
+            appendRow(output,
+                    checkpoint.name(),
+                    Integer.toString(metrics.eligibleForecasts()),
+                    Integer.toString(metrics.availableForecasts()),
+                    nullable(metrics.maeSeconds()),
+                    nullable(metrics.rmseSeconds()),
+                    nullable(metrics.meanSignedErrorSeconds()),
+                    nullable(metrics.medianAbsoluteErrorSeconds()),
+                    nullable(metrics.p95AbsoluteErrorSeconds()),
+                    nullable(metrics.coverage())
+            );
+        }
+        Files.writeString(path, output.toString(), StandardCharsets.UTF_8);
+    }
+
+    private static String nullable(Object value) {
+        return value == null ? "" : value.toString();
     }
 
     private void writePredictions(

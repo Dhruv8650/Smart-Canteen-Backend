@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.LinkedHashSet;
 
 /** Deterministic, non-preemptive simulator for Track B. */
 public final class DiscreteEventKitchenSimulator {
@@ -67,6 +68,11 @@ public final class DiscreteEventKitchenSimulator {
         Map<String, String> orderStatuses = new HashMap<>();
         List<OverdueObservation> overdueObservations = new ArrayList<>();
         List<QueueObservation> queueObservations = new ArrayList<>();
+        List<OrderEtaObservation> orderEtaObservations = new ArrayList<>();
+        Map<String, Integer> checkpointSequences = new HashMap<>();
+        Set<String> capturedArrivals = new HashSet<>();
+        Set<String> capturedDispatches = new HashSet<>();
+        Set<String> capturedStarts = new HashSet<>();
 
         while (!events.isEmpty()) {
             long virtualSeconds = events.peek().time();
@@ -79,6 +85,9 @@ public final class DiscreteEventKitchenSimulator {
                     .comparingInt((Event event) -> event.type().precedence)
                     .thenComparingLong(Event::sequence));
 
+            Set<String> arrivedOrders = new LinkedHashSet<>();
+            Set<String> nonFinalCompletions = new LinkedHashSet<>();
+
             for (Event event : due) {
                 if (event.type() == EventType.ORDER_ARRIVAL) {
                     orderStatuses.putIfAbsent(event.itemId(), "PENDING");
@@ -87,6 +96,7 @@ public final class DiscreteEventKitchenSimulator {
                     for (ExperimentWorkload.WorkloadRow row : arrived) {
                         visibleInputs.add(toInput(row));
                     }
+                    arrivedOrders.add(event.itemId());
                 } else if (event.type() == EventType.TASK_COMPLETE) {
                     ActiveTask active = activeItems.remove(event.itemId());
                     if (active == null) {
@@ -116,6 +126,8 @@ public final class DiscreteEventKitchenSimulator {
                             ))) {
                         orderCompletion.put(active.orderId(), virtualSeconds);
                         orderStatuses.put(active.orderId(), "READY");
+                    } else {
+                        nonFinalCompletions.add(active.orderId());
                     }
                 } else if (event.type() == EventType.PREDICTION_EXPIRED) {
                     ActiveTask active = activeItems.get(event.itemId());
@@ -161,6 +173,34 @@ public final class DiscreteEventKitchenSimulator {
                             activeItems.keySet()
                     );
 
+            captureOrderEta(
+                    orderEtaObservations,
+                    checkpointSequences,
+                    capturedArrivals,
+                    workload,
+                    adapter.model(),
+                    arrivedOrders,
+                    OrderEtaObservation.Checkpoint.ORDER_ARRIVAL,
+                    virtualSeconds,
+                    decision,
+                    rowsByOrder,
+                    orderCompletion
+            );
+            captureOrderEta(
+                    orderEtaObservations,
+                    checkpointSequences,
+                    new HashSet<>(),
+                    workload,
+                    adapter.model(),
+                    nonFinalCompletions,
+                    OrderEtaObservation.Checkpoint.NON_FINAL_COMPLETION,
+                    virtualSeconds,
+                    decision,
+                    rowsByOrder,
+                    orderCompletion
+            );
+
+            Set<String> dispatchedOrders = new LinkedHashSet<>();
             for (KitchenResourceType resource : KitchenResourceType.values()) {
                 if (occupied.containsKey(resource)) {
                     continue;
@@ -208,6 +248,7 @@ public final class DiscreteEventKitchenSimulator {
                     );
                     occupied.put(resource, itemId);
                     orderStatuses.put(row.orderId(), "PREPARING");
+                    dispatchedOrders.add(row.orderId());
                     dispatchTimes.putIfAbsent(itemId, virtualSeconds);
                     events.add(new Event(
                             Math.addExact(virtualSeconds, actualDuration),
@@ -229,7 +270,52 @@ public final class DiscreteEventKitchenSimulator {
                     break;
                 }
             }
+
+            if (!dispatchedOrders.isEmpty()) {
+                ExperimentalModelAdapter.SchedulingDecision afterStart = adapter
+                        .schedule(
+                                List.copyOf(visibleInputs),
+                                virtualSeconds,
+                                Set.copyOf(completedItems),
+                                activeItems.keySet()
+                        );
+                captureOrderEta(
+                        orderEtaObservations,
+                        checkpointSequences,
+                        capturedDispatches,
+                        workload,
+                        adapter.model(),
+                        dispatchedOrders,
+                        OrderEtaObservation.Checkpoint.FIRST_DISPATCH,
+                        virtualSeconds,
+                        afterStart,
+                        rowsByOrder,
+                        orderCompletion
+                );
+                captureOrderEta(
+                        orderEtaObservations,
+                        checkpointSequences,
+                        capturedStarts,
+                        workload,
+                        adapter.model(),
+                        dispatchedOrders,
+                        OrderEtaObservation.Checkpoint.FIRST_START,
+                        virtualSeconds,
+                        afterStart,
+                        rowsByOrder,
+                        orderCompletion
+                );
+            }
         }
+
+        List<OrderEtaObservation> completedEta = orderEtaObservations.stream()
+                .map(observation -> {
+                    Long completion = orderCompletion.get(observation.orderId());
+                    return completion == null
+                            ? observation
+                            : observation.withActualCompletion(completion);
+                })
+                .toList();
 
         return new SimulationResult(
                 adapter.model(),
@@ -239,8 +325,84 @@ public final class DiscreteEventKitchenSimulator {
                 Map.copyOf(orderStatuses),
                 completedItems.size(),
                 List.copyOf(overdueObservations),
-                List.copyOf(queueObservations)
+                List.copyOf(queueObservations),
+                completedEta
         );
+    }
+
+    private void captureOrderEta(
+            List<OrderEtaObservation> observations,
+            Map<String, Integer> checkpointSequences,
+            Set<String> captured,
+            ExperimentWorkload workload,
+            ExperimentalModel model,
+            Set<String> orderIds,
+            OrderEtaObservation.Checkpoint checkpoint,
+            long observedAtSeconds,
+            ExperimentalModelAdapter.SchedulingDecision decision,
+            Map<String, List<ExperimentWorkload.WorkloadRow>> rowsByOrder,
+            Map<String, Long> orderCompletion
+    ) {
+        for (String orderId : orderIds) {
+            if (!captured.add(orderId + "|" + checkpoint)) {
+                continue;
+            }
+            List<ExperimentWorkload.WorkloadRow> rows = rowsByOrder.get(orderId);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            Long predicted = null;
+            String reason = "MODEL_UNSUPPORTED";
+            if (model != ExperimentalModel.M1_CONVENTIONAL_STATIC) {
+                predicted = decision.resourceTimeline().orderReadyAt().get(
+                        ProductionSchedulingAdapter.stableId("order", orderId)
+                ) == null
+                        ? null
+                        : Math.addExact(
+                        observedAtSeconds,
+                        java.time.Duration.between(
+                                decision.resourceTimeline().schedulingTime(),
+                                decision.resourceTimeline().orderReadyAt().get(
+                                        ProductionSchedulingAdapter.stableId(
+                                                "order", orderId
+                                        )
+                                )
+                        ).getSeconds()
+                );
+                reason = predicted == null
+                        ? unavailableReason(decision, orderId)
+                        : null;
+            }
+            int sequence = checkpointSequences.merge(orderId, 1, Integer::sum);
+            observations.add(OrderEtaObservation.frozen(
+                    workload,
+                    model,
+                    rows.get(0),
+                    checkpoint,
+                    sequence,
+                    observedAtSeconds,
+                    predicted,
+                    reason,
+                    orderCompletion.get(orderId)
+            ));
+        }
+    }
+
+    private String unavailableReason(
+            ExperimentalModelAdapter.SchedulingDecision decision,
+            String orderId
+    ) {
+        long stableOrderId = ProductionSchedulingAdapter.stableId(
+                "order", orderId
+        );
+        boolean unknown = decision.resourceTimeline().timelinesByResource()
+                .values().stream()
+                .flatMap(timeline -> timeline.tasks().stream())
+                .anyMatch(task -> stableOrderId == task.orderId()
+                        && task.endTime() == null);
+        return unknown
+                ? "OVERDUE_RESOURCE_OCCUPANCY"
+                : "NO_FINITE_ORDER_TIMELINE";
     }
 
     private long findPredictedDuration(
@@ -349,6 +511,7 @@ public final class DiscreteEventKitchenSimulator {
             int completedTaskCount,
             List<OverdueObservation> overdueObservations,
             List<QueueObservation> queueObservations
+            , List<OrderEtaObservation> orderEtaObservations
     ) {
 
         public long makespanSeconds() {
@@ -413,6 +576,19 @@ public final class DiscreteEventKitchenSimulator {
                     windowStartSeconds,
                     windowEndSeconds
             ) / (double) window;
+        }
+
+        public double queueTimeWeightedMean(
+                KitchenResourceType resource,
+                long windowStartSeconds,
+                long windowEndSeconds
+        ) {
+            return EtaMetrics.timeWeightedMean(
+                    queueObservations,
+                    resource,
+                    windowStartSeconds,
+                    windowEndSeconds
+            );
         }
 
         private static void validateWindow(

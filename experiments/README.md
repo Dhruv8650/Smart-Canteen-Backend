@@ -87,3 +87,33 @@ all generated output remains Git-ignored. The PostgreSQL fidelity test is
 Each output directory contains task predictions, execution observations, ETA
 observations, resource intervals, queue-length observations, a run summary,
 and a provenance manifest with SHA-256 checksums.
+
+## Phase E4 order-level ETA evaluation
+
+Phase E4 Track B adds frozen order-level completion forecasts at `ORDER_ARRIVAL`,
+`FIRST_DISPATCH`, `FIRST_START`, and `NON_FINAL_COMPLETION`. Forecasts use the
+production resource timeline for M2, M3, and M4. A missing finite timeline is
+retained as an unavailable observation with its reason. Actual order completion
+is attached only after the final task completes, so forecast values remain
+immutable. M1 is represented as an explicitly unsupported conventional model.
+Track A writes no order-level ETA file.
+
+Queue length retains the event-observation mean and also exposes a sample-and-
+hold time-weighted mean over the virtual measurement window. ETA metrics are
+written by checkpoint with null values preserved for unavailable forecasts.
+
+The main stage is explicit opt-in and is not run by ordinary tests:
+
+```powershell
+.\mvnw.cmd "-Dtest=PhaseE4PilotExperimentTest" "-Dphase.e4.runMain=true" test
+```
+
+The runner supports `phase.e4.scenarios`, `phase.e4.seeds`,
+`phase.e4.workloadLimit`, `phase.e4.modelLimit`, and
+`phase.e4.outputRoot` for bounded batches. The configured main stage contains
+192 workload traces, four models, and two tracks, for 1,536 logical runs.
+Existing run directories are rejected unless the explicit
+`-Dphase.e4.allowOverwrite=true` option is supplied.
+Validation outputs can be isolated below
+`target/experiments/validation/order-eta/` without replacing earlier pilot
+artifacts.

@@ -6,6 +6,7 @@ import com.smartcanteen.backend.experiment.ExperimentWorkload;
 import com.smartcanteen.backend.experiment.WorkloadGenerator;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -26,13 +27,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Explicit opt-in database-free E4 pilot execution. */
+/** Explicit opt-in database-free E4 execution for pilot or main stages. */
 class PhaseE4PilotExperimentTest {
 
     private static final Path DEFAULT_OUTPUT_ROOT = Path.of(
             "target", "experiments", "results", "pilot"
     );
-    private static final String EXPERIMENTAL_BASELINE_COMMIT = "393a726";
+    private static final String EXPERIMENTAL_BASELINE_COMMIT = "e08f8c1";
 
     @Test
     void preparationMetricsUseMeasuredObservationDenominator() {
@@ -103,17 +104,215 @@ class PhaseE4PilotExperimentTest {
     }
 
     @Test
-    void executePilotWhenExplicitlyRequested() throws IOException {
+    void orderEtaCapturesMultiTaskCompletionAndExactErrors() throws IOException {
+        WorkloadGenerator.ScenarioConfiguration configuration =
+                WorkloadGenerator.loadDefaultConfiguration();
+        ExperimentWorkload workload = WorkloadGenerator.generate(
+                configuration.scenario("S8"), 1001L, 0, 40
+        );
+        Map<String, List<ExperimentWorkload.WorkloadRow>> byOrder =
+                new LinkedHashMap<>();
+        for (ExperimentWorkload.WorkloadRow row : workload.rows()) {
+            byOrder.computeIfAbsent(row.orderId(), ignored -> new ArrayList<>())
+                    .add(row);
+        }
+        String multiTaskOrder = byOrder.entrySet().stream()
+                .filter(entry -> entry.getValue().size() > 1)
+                .filter(entry -> entry.getValue().stream()
+                        .map(ExperimentWorkload.WorkloadRow::resource)
+                        .distinct().count() > 1)
+                .map(Map.Entry::getKey)
+                .findFirst()
+                .orElseThrow();
+        DiscreteEventKitchenSimulator.SimulationResult simulation =
+                new DiscreteEventKitchenSimulator().run(
+                        workload,
+                        new ProductionSchedulingAdapter(
+                                ExperimentalModel.M2_STATIC_RESOURCE_AWARE,
+                                new ExperimentalEstimateState(false)
+                        )
+                );
+        List<OrderEtaObservation> observations = simulation
+                .orderEtaObservations().stream()
+                .filter(value -> value.orderId().equals(multiTaskOrder))
+                .toList();
+        assertTrue(observations.stream().anyMatch(value ->
+                value.checkpoint() == OrderEtaObservation.Checkpoint.ORDER_ARRIVAL));
+        assertTrue(observations.stream().anyMatch(value ->
+                value.checkpoint() == OrderEtaObservation.Checkpoint.FIRST_DISPATCH));
+        assertTrue(observations.stream().anyMatch(value ->
+                value.checkpoint() == OrderEtaObservation.Checkpoint.FIRST_START));
+        assertTrue(observations.stream().anyMatch(value ->
+                value.checkpoint() == OrderEtaObservation.Checkpoint.NON_FINAL_COMPLETION));
+        assertTrue(observations.stream().allMatch(value ->
+                value.actualOrderCompletionSeconds() != null));
+        assertTrue(observations.stream().allMatch(value ->
+                value.signedErrorSeconds() == null
+                        || value.signedErrorSeconds()
+                        == value.actualOrderCompletionSeconds()
+                        - value.predictedOrderReadySeconds()));
+    }
+
+    @Test
+    void etaMetricsPreserveUnavailableForecastsAndCoverageDenominator() {
+        OrderEtaObservation availableOne = new OrderEtaObservation(
+                "S", 1L, ExperimentalModel.M2_STATIC_RESOURCE_AWARE, "T",
+                "O1", "MEASURED", OrderEtaObservation.Checkpoint.ORDER_ARRIVAL,
+                1, 0L, 100L, 110L, true, null, 10L, 10L
+        );
+        OrderEtaObservation availableTwo = new OrderEtaObservation(
+                "S", 1L, ExperimentalModel.M2_STATIC_RESOURCE_AWARE, "T",
+                "O2", "MEASURED", OrderEtaObservation.Checkpoint.ORDER_ARRIVAL,
+                1, 0L, 200L, 180L, true, null, -20L, 20L
+        );
+        OrderEtaObservation unavailable = new OrderEtaObservation(
+                "S", 1L, ExperimentalModel.M2_STATIC_RESOURCE_AWARE, "T",
+                "O3", "MEASURED", OrderEtaObservation.Checkpoint.ORDER_ARRIVAL,
+                1, 0L, null, 150L, false,
+                "OVERDUE_RESOURCE_OCCUPANCY", null, null
+        );
+        EtaMetrics.CheckpointMetrics metrics = EtaMetrics.forCheckpoint(
+                List.of(availableOne, availableTwo, unavailable),
+                OrderEtaObservation.Checkpoint.ORDER_ARRIVAL,
+                "MEASURED"
+        );
+        assertEquals(3, metrics.eligibleForecasts());
+        assertEquals(2, metrics.availableForecasts());
+        assertEquals(15.0, metrics.maeSeconds(), 0.0000001);
+        assertEquals(Math.sqrt(250.0), metrics.rmseSeconds(), 0.0000001);
+        assertEquals(-5.0, metrics.meanSignedErrorSeconds(), 0.0000001);
+        assertEquals(10.0, metrics.medianAbsoluteErrorSeconds(), 0.0000001);
+        assertEquals(20.0, metrics.p95AbsoluteErrorSeconds(), 0.0000001);
+        assertEquals(2.0 / 3.0, metrics.coverage(), 0.0000001);
+    }
+
+    @Test
+    void frozenForecastRemainsImmutableAndUnknownEtaHasNoError() {
+        OrderEtaObservation frozen = new OrderEtaObservation(
+                "S", 1L, ExperimentalModel.M3_STATIC_EXECUTION_AWARE, "T",
+                "O1", "MEASURED", OrderEtaObservation.Checkpoint.FIRST_START,
+                1, 20L, 100L, null, true, null, null, null
+        );
+        OrderEtaObservation completed = frozen.withActualCompletion(140L);
+        assertEquals(100L, completed.predictedOrderReadySeconds());
+        assertEquals(140L, completed.actualOrderCompletionSeconds());
+        assertEquals(40L, completed.signedErrorSeconds());
+        OrderEtaObservation unknown = new OrderEtaObservation(
+                "S", 1L, ExperimentalModel.M3_STATIC_EXECUTION_AWARE, "T",
+                "O2", "MEASURED", OrderEtaObservation.Checkpoint.FIRST_START,
+                1, 20L, null, 140L, false,
+                "OVERDUE_RESOURCE_OCCUPANCY", null, null
+        );
+        assertNull(unknown.signedErrorSeconds());
+    }
+
+    @Test
+    void timeWeightedQueueMeanUsesVirtualTimeIntervals() {
+        List<DiscreteEventKitchenSimulator.QueueObservation> values = List.of(
+                new DiscreteEventKitchenSimulator.QueueObservation(
+                        0L, KitchenResourceType.GRILL, 0
+                ),
+                new DiscreteEventKitchenSimulator.QueueObservation(
+                        2L, KitchenResourceType.GRILL, 2
+                ),
+                new DiscreteEventKitchenSimulator.QueueObservation(
+                        5L, KitchenResourceType.GRILL, 4
+                )
+        );
+        assertEquals(
+                2.0,
+                EtaMetrics.eventObservationMean(
+                        values, KitchenResourceType.GRILL, 0L, 10L
+                ),
+                0.0000001
+        );
+        assertEquals(
+                2.6,
+                EtaMetrics.timeWeightedMean(
+                        values, KitchenResourceType.GRILL, 0L, 10L
+                ),
+                0.0000001
+        );
+    }
+
+    @Test
+    void instrumentationLeavesOperationalSimulationDeterministic()
+            throws IOException {
+        ExperimentWorkload workload = WorkloadGenerator.generate(
+                WorkloadGenerator.loadDefaultConfiguration().scenario("S2"),
+                1001L,
+                0,
+                12
+        );
+        DiscreteEventKitchenSimulator.SimulationResult first =
+                new DiscreteEventKitchenSimulator().run(
+                        workload,
+                        new ProductionSchedulingAdapter(
+                                ExperimentalModel.M3_STATIC_EXECUTION_AWARE,
+                                new ExperimentalEstimateState(false)
+                        )
+                );
+        DiscreteEventKitchenSimulator.SimulationResult second =
+                new DiscreteEventKitchenSimulator().run(
+                        workload,
+                        new ProductionSchedulingAdapter(
+                                ExperimentalModel.M3_STATIC_EXECUTION_AWARE,
+                                new ExperimentalEstimateState(false)
+                        )
+                );
+        assertEquals(first.taskIntervals(), second.taskIntervals());
+        assertEquals(first.orderCompletionSeconds(), second.orderCompletionSeconds());
+        assertEquals(first.dispatchSeconds(), second.dispatchSeconds());
+        assertEquals(first.orderEtaObservations(), second.orderEtaObservations());
+    }
+
+    @Test
+    void trackAWriterDoesNotCreateOrderEtaObservations(@TempDir Path directory)
+            throws IOException {
+        ExperimentWorkload workload = WorkloadGenerator.generate(
+                WorkloadGenerator.loadDefaultConfiguration().scenario("S8"),
+                1001L,
+                0,
+                2
+        );
+        PredictionReplayRunner.ReplayResult replay = new PredictionReplayRunner()
+                .run(workload, new ConventionalSchedulingAdapter());
+        DiscreteEventKitchenSimulator.SimulationResult simulation =
+                new DiscreteEventKitchenSimulator().run(
+                        workload,
+                        new ConventionalSchedulingAdapter()
+                );
+        new ExperimentResultWriter().write(workload, replay, simulation, directory);
+        assertTrue(Files.notExists(directory.resolve("order-eta-observation.csv")));
+        assertTrue(Files.notExists(directory.resolve("order-eta-metrics.csv")));
+    }
+
+    @Test
+    void executeConfiguredStageWhenExplicitlyRequested() throws IOException {
         Assumptions.assumeTrue(
-                Boolean.getBoolean("phase.e4.runPilot"),
-                "Pass -Dphase.e4.runPilot=true to execute the E4 pilot"
+                Boolean.getBoolean("phase.e4.runPilot")
+                        || Boolean.getBoolean("phase.e4.runMain"),
+                "Pass -Dphase.e4.runPilot=true or -Dphase.e4.runMain=true"
         );
 
         WorkloadGenerator.ScenarioConfiguration configuration =
                 WorkloadGenerator.loadDefaultConfiguration();
-        List<ExperimentWorkload> workloads =
-                WorkloadGenerator.generatePilot(configuration);
-        assertEquals(32, workloads.size());
+        boolean main = Boolean.getBoolean("phase.e4.runMain");
+        WorkloadGenerator.StageDefinition stage = main
+                ? configuration.main()
+                : configuration.pilot();
+        List<ExperimentWorkload> workloads = generateStage(configuration, stage);
+        if (!main) {
+            assertEquals(32, workloads.size());
+        } else {
+            assertEquals(192, workloads.size());
+        }
+        List<String> selectedScenarios = selectedScenarios(configuration);
+        List<Long> selectedSeeds = selectedSeeds(stage);
+        workloads = workloads.stream()
+                .filter(value -> selectedScenarios.contains(value.scenarioId()))
+                .filter(value -> selectedSeeds.contains(value.seed()))
+                .toList();
         int workloadLimit = Integer.getInteger(
                 "phase.e4.workloadLimit", workloads.size()
         );
@@ -122,9 +321,7 @@ class PhaseE4PilotExperimentTest {
         );
         assertTrue(workloadLimit > 0 && workloadLimit <= workloads.size());
         assertTrue(modelLimit > 0 && modelLimit <= ExperimentalModel.values().length);
-        List<ExperimentWorkload> selectedWorkloads = workloads.subList(
-                0, workloadLimit
-        );
+        List<ExperimentWorkload> selectedWorkloads = workloads.subList(0, workloadLimit);
         List<ExperimentalModel> selectedModels = List.of(
                 ExperimentalModel.values()
         ).subList(0, modelLimit);
@@ -153,8 +350,9 @@ class PhaseE4PilotExperimentTest {
 
                 Path output = outputRoot.resolve(workload.scenarioId())
                         .resolve(Long.toString(workload.seed()))
-                        .resolve(model.name());
-                ExperimentResultWriter.ResultOutput files = writer.write(
+                        .resolve(model.name()).resolve("TRACK_A");
+                refuseSilentOverwrite(output);
+                ExperimentResultWriter.ResultOutput trackAFiles = writer.write(
                         workload,
                         replay,
                         simulation,
@@ -166,15 +364,24 @@ class PhaseE4PilotExperimentTest {
                         replay,
                         simulation,
                         workloadChecksum,
-                        files.checksums()
+                        trackAFiles.checksums()
                 ));
+                Path trackBOutput = output.getParent().resolve("TRACK_B");
+                refuseSilentOverwrite(trackBOutput);
+                ExperimentResultWriter.ResultOutput trackBFiles = writer.write(
+                        workload,
+                        replay,
+                        simulation,
+                        trackBOutput,
+                        simulation.orderEtaObservations()
+                );
                 summaries.add(trackBSummary(
                         workload,
                         model,
                         replay,
                         simulation,
                         workloadChecksum,
-                        files.checksums()
+                        trackBFiles.checksums()
                 ));
 
                 if ("S8".equals(workload.scenarioId())) {
@@ -194,12 +401,71 @@ class PhaseE4PilotExperimentTest {
                 workloadLimit * modelLimit * 2,
                 summaries.size()
         );
-        writeSummaryFiles(outputRoot, summaries, workloadChecksums);
+        writeSummaryFiles(
+                outputRoot,
+                summaries,
+                workloadChecksums,
+                main ? "main" : "pilot",
+                stage
+        );
+        String summaryName = main ? "main-summary.csv" : "pilot-summary.csv";
         assertEquals(
                 summaries.size(),
-                Files.readAllLines(outputRoot.resolve("pilot-summary.csv"))
+                Files.readAllLines(outputRoot.resolve(summaryName))
                         .size() - 1
         );
+    }
+
+    private List<ExperimentWorkload> generateStage(
+            WorkloadGenerator.ScenarioConfiguration configuration,
+            WorkloadGenerator.StageDefinition stage
+    ) {
+        List<ExperimentWorkload> result = new ArrayList<>();
+        for (String scenarioId : stage.scenarios()) {
+            for (Long seed : stage.seeds()) {
+                result.add(WorkloadGenerator.generate(
+                        configuration.scenario(scenarioId),
+                        seed,
+                        stage.warmupOrders(),
+                        stage.measuredOrders()
+                ));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private List<String> selectedScenarios(
+            WorkloadGenerator.ScenarioConfiguration configuration
+    ) {
+        String value = System.getProperty("phase.e4.scenarios", "");
+        return value.isBlank()
+                ? configuration.scenarios().stream()
+                .map(WorkloadGenerator.ScenarioDefinition::id)
+                .toList()
+                : java.util.Arrays.stream(value.split(","))
+                .map(String::trim)
+                .filter(candidate -> !candidate.isBlank())
+                .toList();
+    }
+
+    private List<Long> selectedSeeds(WorkloadGenerator.StageDefinition stage) {
+        String value = System.getProperty("phase.e4.seeds", "");
+        return value.isBlank()
+                ? stage.seeds()
+                : java.util.Arrays.stream(value.split(","))
+                .map(String::trim)
+                .map(Long::parseLong)
+                .toList();
+    }
+
+    private void refuseSilentOverwrite(Path output) {
+        if (Files.exists(output.resolve("run-manifest.json"))
+                && !Boolean.getBoolean("phase.e4.allowOverwrite")) {
+            throw new IllegalStateException(
+                    "Output already exists. Set -Dphase.e4.allowOverwrite=true "
+                            + "to replace " + output
+            );
+        }
     }
 
     private Path outputRoot() {
@@ -385,9 +651,11 @@ class PhaseE4PilotExperimentTest {
     private void writeSummaryFiles(
             Path outputRoot,
             List<RunSummary> summaries,
-            Map<String, String> workloadChecksums
+            Map<String, String> workloadChecksums,
+            String stageName,
+            WorkloadGenerator.StageDefinition stage
     ) throws IOException {
-        Path summaryPath = outputRoot.resolve("pilot-summary.csv");
+        Path summaryPath = outputRoot.resolve(stageName + "-summary.csv");
         StringBuilder csv = new StringBuilder();
         appendRow(csv,
                 "scenario_id", "seed", "trace_id", "model", "track",
@@ -430,11 +698,12 @@ class PhaseE4PilotExperimentTest {
         Files.writeString(summaryPath, csv.toString(), StandardCharsets.UTF_8);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
-        manifest.put("schemaVersion", "e4-pilot-v1");
+        manifest.put("schemaVersion", "e4-v2");
+        manifest.put("stage", stageName);
         manifest.put("sourceCommit", EXPERIMENTAL_BASELINE_COMMIT);
         manifest.put("sourceState", "UNCOMMITTED_WORKTREE");
-        manifest.put("scenarioCount", 8);
-        manifest.put("seedCount", 4);
+        manifest.put("scenarioCount", stage.scenarios().size());
+        manifest.put("seedCount", stage.seeds().size());
         manifest.put("modelCount", 4);
         manifest.put("trackCount", 2);
         manifest.put("runCount", summaries.size());
@@ -446,18 +715,14 @@ class PhaseE4PilotExperimentTest {
                 .map(RunSummary::model)
                 .distinct()
                 .count());
-        manifest.put("warmupOrders", 50);
-        manifest.put("measuredOrders", 150);
-        manifest.put("etaMetric", Map.of(
-                "status", "UNAVAILABLE",
-                "scope", "ORDER_READY_CHECKPOINT",
-                "reason", "The pilot records task-level predicted-ready observations but no order-level forecast snapshots",
-                "rawObservationFile", "eta-observation.csv"
-        ));
+        manifest.put("warmupOrders", stage.warmupOrders());
+        manifest.put("measuredOrders", stage.measuredOrders());
+        manifest.put("orderEtaObservationFile", "order-eta-observation.csv");
+        manifest.put("orderEtaMetricFile", "order-eta-metrics.csv");
         manifest.put("workloadChecksums", workloadChecksums);
         manifest.put("summaryChecksum", sha256(summaryPath));
         new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(
-                outputRoot.resolve("pilot-manifest.json").toFile(),
+                outputRoot.resolve(stageName + "-manifest.json").toFile(),
                 manifest
         );
     }

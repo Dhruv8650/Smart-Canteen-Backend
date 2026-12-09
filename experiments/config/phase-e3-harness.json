@@ -22,7 +22,7 @@
     "ORDER_ARRIVAL",
     "FIRST_DISPATCH",
     "FIRST_START",
-    "TASK_COMPLETE"
+    "NON_FINAL_COMPLETION"
   ],
   "adaptiveEstimation": {
     "learningRate": 0.25,
