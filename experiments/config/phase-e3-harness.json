@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "e3-v1",
+  "simulatorVersion": "e3-simulator-1",
+  "epoch": "2026-01-01T00:00:00Z",
+  "resourceCapacity": {
+    "GRILL": 1,
+    "FRYER": 1,
+    "BEVERAGE": 1,
+    "PREPARATION": 1
+  },
+  "eventPrecedence": [
+    "ORDER_ARRIVAL",
+    "TASK_COMPLETE",
+    "ADAPTIVE_UPDATE",
+    "RESOURCE_RELEASE",
+    "TASK_ELIGIBLE",
+    "SCHEDULE_REFRESH",
+    "TASK_DISPATCH",
+    "TASK_START"
+  ],
+  "measurementCheckpoints": [
+    "ORDER_ARRIVAL",
+    "FIRST_DISPATCH",
+    "FIRST_START",
+    "TASK_COMPLETE"
+  ],
+  "adaptiveEstimation": {
+    "learningRate": 0.25,
+    "maxErrorSeconds": 300,
+    "minEstimateSeconds": 1,
+    "maxEstimateSeconds": 7200
+  },
+  "repositoryMode": "stateful-test-double",
+  "actualDurationAccess": "evaluator-only-until-completion"
+}

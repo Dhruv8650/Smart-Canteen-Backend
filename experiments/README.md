@@ -58,5 +58,32 @@ The ordinary focused command is:
 .\mvnw.cmd "-Dtest=PhaseE2WorkloadGeneratorTest" test
 ```
 
-Phase E2 does not generate main or stress datasets. It also does not implement
-the Phase E3 simulator or model runners.
+Phase E2 does not generate main or stress datasets. The separate test-only
+Phase E3 harness is described below.
+
+## Phase E3 experimental harness
+
+The test-only E3 harness is under
+`src/test/java/com/smartcanteen/backend/experiment/e3/`. It reuses the E2
+workload records and invokes the production decomposition, estimate lookup,
+resource workload, bottleneck, queue, timeline, and adaptive estimator
+services. M1 uses a deterministic test-only legacy-priority adapter because
+the production legacy priority methods read the wall clock.
+
+Run the focused harness with:
+
+```powershell
+.\mvnw.cmd "-Dtest=PhaseE3ExperimentalHarnessTest" test
+```
+
+The fast harness uses isolated stateful repository doubles. They preserve
+production estimate lookup, creation, bounded learning, historical eligibility,
+and replay markers. They do not reproduce PostgreSQL locking, transaction
+isolation, or database latency. The limited S2/S8 validation writes 16
+deterministic model/track outputs under `target/experiments/validation/`, and
+all generated output remains Git-ignored. The PostgreSQL fidelity test is
+`PhaseE3PostgresEstimatorFidelityTest` and uses the isolated
+`jdbc:tc:postgresql:16-alpine:///phasee3` database when Docker is available.
+Each output directory contains task predictions, execution observations, ETA
+observations, resource intervals, queue-length observations, a run summary,
+and a provenance manifest with SHA-256 checksums.
