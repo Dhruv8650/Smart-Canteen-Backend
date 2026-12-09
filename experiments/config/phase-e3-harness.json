@@ -30,6 +30,32 @@
     "minEstimateSeconds": 1,
     "maxEstimateSeconds": 7200
   },
+  "stressStage": {
+    "scenarios": ["S2", "S4", "S5", "S6", "S7"],
+    "seeds": [3001, 3002, 3003, 3004, 3005],
+    "warmupOrders": 500,
+    "measuredOrders": 6500,
+    "models": [
+      "M1_CONVENTIONAL_STATIC",
+      "M2_STATIC_RESOURCE_AWARE",
+      "M3_STATIC_EXECUTION_AWARE",
+      "M4_ADAPTIVE_EXECUTION_AWARE"
+    ],
+    "tracks": ["TRACK_A", "TRACK_B"],
+    "resourceCapacity": {
+      "GRILL": 1,
+      "FRYER": 1,
+      "BEVERAGE": 1,
+      "PREPARATION": 1
+    }
+  },
+  "measurement": {
+    "clock": "System.nanoTime",
+    "latencyUnit": "microseconds",
+    "durationUnit": "nanoseconds",
+    "heapUnit": "bytes",
+    "etaInstrumentation": "unavailable-until-explicit-hook"
+  },
   "repositoryMode": "stateful-test-double",
   "actualDurationAccess": "evaluator-only-until-completion"
 }

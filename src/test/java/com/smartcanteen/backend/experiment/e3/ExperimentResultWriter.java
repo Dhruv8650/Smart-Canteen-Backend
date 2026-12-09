@@ -36,7 +36,27 @@ public final class ExperimentResultWriter {
             Path directory,
             List<OrderEtaObservation> orderEtaObservations
     ) throws IOException {
+        return write(
+                workload,
+                replay,
+                simulation,
+                directory,
+                orderEtaObservations,
+                System.getProperty("phase.e4.stage", "unknown")
+        );
+    }
+
+    public ResultOutput write(
+            ExperimentWorkload workload,
+            PredictionReplayRunner.ReplayResult replay,
+            DiscreteEventKitchenSimulator.SimulationResult simulation,
+            Path directory,
+            List<OrderEtaObservation> orderEtaObservations,
+            String stage
+    ) throws IOException {
         Files.createDirectories(directory);
+        RuntimeProvenance.Snapshot provenance = RuntimeProvenance.current();
+        String workloadChecksum = workloadChecksum(workload);
         Path prediction = directory.resolve("task-prediction.csv");
         Path execution = directory.resolve("execution-observation.csv");
         Path eta = directory.resolve("eta-observation.csv");
@@ -74,9 +94,18 @@ public final class ExperimentResultWriter {
         summaryValue.put("orderCount", workload.totalOrders());
         summaryValue.put("warmupOrders", workload.warmupOrders());
         summaryValue.put("measuredOrders", workload.measuredOrders());
-        summaryValue.put("sourceCommit", workload.sourceCommit());
+        summaryValue.put("sourceCommit", provenance.sourceCommit());
         summaryValue.put("experimentalBaselineCommit", "773ddf3");
-        summaryValue.put("experimentalSourceState", "UNCOMMITTED_WORKTREE");
+        summaryValue.put("experimentalSourceState", provenance.sourceState());
+        summaryValue.put("workloadChecksum", workloadChecksum);
+        summaryValue.put("provenance", RuntimeProvenance.asMap(
+                provenance,
+                workload,
+                workloadChecksum,
+                stage,
+                replay.model().name(),
+                orderEtaObservations.isEmpty() ? "e3-results-v1" : "e4-results-v2"
+        ));
         summaryValue.put("workloadSchemaVersion", workload.schemaVersion());
         Map<String, Object> resourceMetrics = new LinkedHashMap<>();
         long makespan = simulation.makespanSeconds();
@@ -166,9 +195,18 @@ public final class ExperimentResultWriter {
         manifestValue.put("traceId", workload.traceId());
         manifestValue.put("seed", workload.seed());
         manifestValue.put("model", replay.model().name());
-        manifestValue.put("sourceCommit", workload.sourceCommit());
+        manifestValue.put("sourceCommit", provenance.sourceCommit());
         manifestValue.put("experimentalBaselineCommit", "773ddf3");
-        manifestValue.put("experimentalSourceState", "UNCOMMITTED_WORKTREE");
+        manifestValue.put("experimentalSourceState", provenance.sourceState());
+        manifestValue.put("workloadChecksum", workloadChecksum);
+        manifestValue.put("provenance", RuntimeProvenance.asMap(
+                provenance,
+                workload,
+                workloadChecksum,
+                stage,
+                replay.model().name(),
+                orderEtaObservations.isEmpty() ? "e3-run-manifest-v1" : "e4-run-manifest-v2"
+        ));
         manifestValue.put("generatorSchemaVersion", workload.schemaVersion());
         manifestValue.put("warmupOrders", workload.warmupOrders());
         manifestValue.put("measuredOrders", workload.measuredOrders());
@@ -300,6 +338,27 @@ public final class ExperimentResultWriter {
 
     private static String nullable(Object value) {
         return value == null ? "" : value.toString();
+    }
+
+    private static String workloadChecksum(ExperimentWorkload workload) {
+        StringBuilder value = new StringBuilder();
+        value.append(workload.traceId()).append('|');
+        for (ExperimentWorkload.WorkloadRow row : workload.rows()) {
+            value.append(row.orderItemId()).append('|')
+                    .append(row.foodItemId()).append('|')
+                    .append(row.quantity()).append('|')
+                    .append(row.arrivalSeconds()).append('|')
+                    .append(row.actualTotalDurationSeconds()).append('\n');
+        }
+        try {
+            return java.util.HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(
+                            value.toString().getBytes(StandardCharsets.UTF_8)
+                    )
+            );
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
     }
 
     private void writePredictions(

@@ -33,8 +33,6 @@ class PhaseE4PilotExperimentTest {
     private static final Path DEFAULT_OUTPUT_ROOT = Path.of(
             "target", "experiments", "results", "pilot"
     );
-    private static final String EXPERIMENTAL_BASELINE_COMMIT = "773ddf3";
-
     @Test
     void preparationMetricsUseMeasuredObservationDenominator() {
         RunSummary summary = new RunSummary(
@@ -291,40 +289,59 @@ class PhaseE4PilotExperimentTest {
     void executeConfiguredStageWhenExplicitlyRequested() throws IOException {
         Assumptions.assumeTrue(
                 Boolean.getBoolean("phase.e4.runPilot")
-                        || Boolean.getBoolean("phase.e4.runMain"),
-                "Pass -Dphase.e4.runPilot=true or -Dphase.e4.runMain=true"
+                        || Boolean.getBoolean("phase.e4.runMain")
+                        || Boolean.getBoolean("phase.e4.runStress"),
+                "Pass an explicit phase.e4.runPilot, runMain or runStress flag"
         );
 
         WorkloadGenerator.ScenarioConfiguration configuration =
                 WorkloadGenerator.loadDefaultConfiguration();
         boolean main = Boolean.getBoolean("phase.e4.runMain");
+        boolean stress = Boolean.getBoolean("phase.e4.runStress");
+        if (main && stress) {
+            throw new IllegalArgumentException(
+                    "Select exactly one formal stage"
+            );
+        }
         WorkloadGenerator.StageDefinition stage = main
                 ? configuration.main()
-                : configuration.pilot();
-        List<ExperimentWorkload> workloads = generateStage(configuration, stage);
-        if (!main) {
-            assertEquals(32, workloads.size());
-        } else {
-            assertEquals(192, workloads.size());
+                : stress ? configuration.stress() : configuration.pilot();
+        String stageName = main ? "main" : stress ? "stress" : "pilot";
+        RuntimeProvenance.Snapshot provenance = RuntimeProvenance.capture();
+        if ((main || stress)
+                && !Boolean.getBoolean("phase.e4.allowUncommitted")) {
+            RuntimeProvenance.requireCommitted(provenance);
         }
         List<String> selectedScenarios = selectedScenarios(configuration);
         List<Long> selectedSeeds = selectedSeeds(stage);
-        workloads = workloads.stream()
-                .filter(value -> selectedScenarios.contains(value.scenarioId()))
-                .filter(value -> selectedSeeds.contains(value.seed()))
-                .toList();
+        int availableWorkloads = selectedScenarios.size() * selectedSeeds.size();
         int workloadLimit = Integer.getInteger(
-                "phase.e4.workloadLimit", workloads.size()
+                "phase.e4.workloadLimit", availableWorkloads
         );
+        assertTrue(workloadLimit > 0 && workloadLimit <= availableWorkloads);
+        long generationStarted = System.nanoTime();
+        List<ExperimentWorkload> workloads = generateStage(
+                configuration,
+                stage,
+                selectedScenarios,
+                selectedSeeds,
+                workloadLimit
+        );
+        long workloadGenerationNanos = System.nanoTime() - generationStarted;
+        int expectedStageWorkloads = stage.scenarios().size()
+                * stage.seeds().size();
+        assertTrue(workloads.size() <= expectedStageWorkloads);
+        if (selectedScenarios.size() == stage.scenarios().size()
+                && selectedSeeds.size() == stage.seeds().size()
+                && workloadLimit == expectedStageWorkloads) {
+            assertEquals(expectedStageWorkloads, workloads.size());
+        }
         int modelLimit = Integer.getInteger(
                 "phase.e4.modelLimit", ExperimentalModel.values().length
         );
-        assertTrue(workloadLimit > 0 && workloadLimit <= workloads.size());
         assertTrue(modelLimit > 0 && modelLimit <= ExperimentalModel.values().length);
-        List<ExperimentWorkload> selectedWorkloads = workloads.subList(0, workloadLimit);
-        List<ExperimentalModel> selectedModels = List.of(
-                ExperimentalModel.values()
-        ).subList(0, modelLimit);
+        List<ExperimentWorkload> selectedWorkloads = workloads;
+        List<ExperimentalModel> selectedModels = selectedModels(modelLimit);
 
         Path outputRoot = outputRoot();
         Files.createDirectories(outputRoot);
@@ -336,15 +353,24 @@ class PhaseE4PilotExperimentTest {
             String workloadChecksum = workloadChecksum(workload);
             workloadChecksums.put(workload.traceId(), workloadChecksum);
             for (ExperimentalModel model : selectedModels) {
+                TimingRecorder replayTiming = new TimingRecorder();
+                long serializationStarted = System.nanoTime();
                 PredictionReplayRunner.ReplayResult replay =
                         new PredictionReplayRunner().run(
                                 workload,
-                                adapter(model)
+                                new MeasuredExperimentalModelAdapter(
+                                        adapter(model), replayTiming
+                                )
                         );
+                long replaySerializationNanos = System.nanoTime()
+                        - serializationStarted;
+                TimingRecorder simulationTiming = new TimingRecorder();
                 DiscreteEventKitchenSimulator.SimulationResult simulation =
                         new DiscreteEventKitchenSimulator().run(
                                 workload,
-                                adapter(model)
+                                new MeasuredExperimentalModelAdapter(
+                                        adapter(model), simulationTiming
+                                )
                         );
                 verifySimulation(workload, simulation);
 
@@ -352,11 +378,26 @@ class PhaseE4PilotExperimentTest {
                         .resolve(Long.toString(workload.seed()))
                         .resolve(model.name()).resolve("TRACK_A");
                 refuseSilentOverwrite(output);
+                long trackAWriteStarted = System.nanoTime();
                 ExperimentResultWriter.ResultOutput trackAFiles = writer.write(
                         workload,
                         replay,
                         simulation,
-                        output
+                        output,
+                        List.of(),
+                        stageName
+                );
+                ScalabilityMeasurementWriter.write(
+                        output,
+                        workload,
+                        model,
+                        "TRACK_A",
+                        stageName,
+                        provenance,
+                        replayTiming.snapshot(),
+                        workloadGenerationNanos,
+                        replaySerializationNanos
+                                + (System.nanoTime() - trackAWriteStarted)
                 );
                 summaries.add(trackASummary(
                         workload,
@@ -368,12 +409,25 @@ class PhaseE4PilotExperimentTest {
                 ));
                 Path trackBOutput = output.getParent().resolve("TRACK_B");
                 refuseSilentOverwrite(trackBOutput);
+                long trackBWriteStarted = System.nanoTime();
                 ExperimentResultWriter.ResultOutput trackBFiles = writer.write(
                         workload,
                         replay,
                         simulation,
                         trackBOutput,
-                        simulation.orderEtaObservations()
+                        simulation.orderEtaObservations(),
+                        stageName
+                );
+                ScalabilityMeasurementWriter.write(
+                        trackBOutput,
+                        workload,
+                        model,
+                        "TRACK_B",
+                        stageName,
+                        provenance,
+                        simulationTiming.snapshot(),
+                        workloadGenerationNanos,
+                        System.nanoTime() - trackBWriteStarted
                 );
                 summaries.add(trackBSummary(
                         workload,
@@ -398,17 +452,17 @@ class PhaseE4PilotExperimentTest {
         }
 
         assertEquals(
-                workloadLimit * modelLimit * 2,
+                workloadLimit * selectedModels.size() * 2,
                 summaries.size()
         );
         writeSummaryFiles(
                 outputRoot,
                 summaries,
                 workloadChecksums,
-                main ? "main" : "pilot",
+                stageName,
                 stage
         );
-        String summaryName = main ? "main-summary.csv" : "pilot-summary.csv";
+        String summaryName = stageName + "-summary.csv";
         assertEquals(
                 summaries.size(),
                 Files.readAllLines(outputRoot.resolve(summaryName))
@@ -418,17 +472,29 @@ class PhaseE4PilotExperimentTest {
 
     private List<ExperimentWorkload> generateStage(
             WorkloadGenerator.ScenarioConfiguration configuration,
-            WorkloadGenerator.StageDefinition stage
+            WorkloadGenerator.StageDefinition stage,
+            List<String> selectedScenarios,
+            List<Long> selectedSeeds,
+            int workloadLimit
     ) {
         List<ExperimentWorkload> result = new ArrayList<>();
         for (String scenarioId : stage.scenarios()) {
+            if (!selectedScenarios.contains(scenarioId)) {
+                continue;
+            }
             for (Long seed : stage.seeds()) {
+                if (!selectedSeeds.contains(seed)) {
+                    continue;
+                }
                 result.add(WorkloadGenerator.generate(
                         configuration.scenario(scenarioId),
                         seed,
                         stage.warmupOrders(),
                         stage.measuredOrders()
                 ));
+                if (result.size() == workloadLimit) {
+                    return List.copyOf(result);
+                }
             }
         }
         return List.copyOf(result);
@@ -456,6 +522,36 @@ class PhaseE4PilotExperimentTest {
                 .map(String::trim)
                 .map(Long::parseLong)
                 .toList();
+    }
+
+    private List<ExperimentalModel> selectedModels(int modelLimit) {
+        String value = System.getProperty("phase.e4.models", "");
+        List<ExperimentalModel> models = value.isBlank()
+                ? List.of(ExperimentalModel.values())
+                : java.util.Arrays.stream(value.split(","))
+                .map(String::trim)
+                .filter(candidate -> !candidate.isBlank())
+                .map(this::parseModel)
+                .toList();
+        assertTrue(!models.isEmpty());
+        assertTrue(models.size() <= modelLimit);
+        return models;
+    }
+
+    private ExperimentalModel parseModel(String value) {
+        return switch (value.toUpperCase(java.util.Locale.ROOT)) {
+            case "M1", "M1_CONVENTIONAL_STATIC" ->
+                    ExperimentalModel.M1_CONVENTIONAL_STATIC;
+            case "M2", "M2_STATIC_RESOURCE_AWARE" ->
+                    ExperimentalModel.M2_STATIC_RESOURCE_AWARE;
+            case "M3", "M3_STATIC_EXECUTION_AWARE" ->
+                    ExperimentalModel.M3_STATIC_EXECUTION_AWARE;
+            case "M4", "M4_ADAPTIVE_EXECUTION_AWARE" ->
+                    ExperimentalModel.M4_ADAPTIVE_EXECUTION_AWARE;
+            default -> throw new IllegalArgumentException(
+                    "Unknown experimental model " + value
+            );
+        };
     }
 
     private void refuseSilentOverwrite(Path output) {
@@ -698,10 +794,14 @@ class PhaseE4PilotExperimentTest {
         Files.writeString(summaryPath, csv.toString(), StandardCharsets.UTF_8);
 
         Map<String, Object> manifest = new LinkedHashMap<>();
+        RuntimeProvenance.Snapshot provenance = RuntimeProvenance.current();
         manifest.put("schemaVersion", "e4-v2");
         manifest.put("stage", stageName);
-        manifest.put("sourceCommit", EXPERIMENTAL_BASELINE_COMMIT);
-        manifest.put("sourceState", "UNCOMMITTED_WORKTREE");
+        manifest.put("sourceCommit", provenance.sourceCommit());
+        manifest.put("sourceState", provenance.sourceState());
+        manifest.put("sourceStatus", provenance.statusOutput());
+        manifest.put("workloadGeneratorVersion", "e2-workload-generator-1");
+        manifest.put("observationSchemaVersion", "e4-results-v2");
         manifest.put("scenarioCount", stage.scenarios().size());
         manifest.put("seedCount", stage.seeds().size());
         manifest.put("modelCount", 4);
