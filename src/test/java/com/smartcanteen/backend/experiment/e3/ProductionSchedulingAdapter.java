@@ -142,6 +142,9 @@ public final class ProductionSchedulingAdapter
             Set<String> activeItems
     ) {
         Objects.requireNonNull(visibleInputs, "visibleInputs");
+        Set<String> completed = completedItems == null
+                ? Set.of()
+                : completedItems;
         Set<String> visibleOrderIds = new LinkedHashSet<>();
         for (ExperimentWorkload.SchedulingInput input : visibleInputs) {
             ensureEntities(input);
@@ -156,7 +159,7 @@ public final class ProductionSchedulingAdapter
 
         for (String orderId : visibleOrderIds) {
             Order order = orders.get(orderId);
-            if (order == null) {
+            if (order == null || isFullyCompleted(order, completed)) {
                 continue;
             }
             List<SchedulingTask> tasks;
@@ -221,6 +224,21 @@ public final class ProductionSchedulingAdapter
                 Map.copyOf(tasksByOrderId),
                 queueItemIds
         );
+    }
+
+    private boolean isFullyCompleted(
+            Order order,
+            Set<String> completedItems
+    ) {
+        if (order.getOrderItems() == null || order.getOrderItems().isEmpty()) {
+            return false;
+        }
+
+        return order.getOrderItems().stream()
+                .allMatch(item -> item.getId() != null
+                        && completedItems.contains(
+                        itemKeyById.get(item.getId())
+                ));
     }
 
     @Override

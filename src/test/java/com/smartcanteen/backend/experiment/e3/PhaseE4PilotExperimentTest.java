@@ -33,7 +33,7 @@ class PhaseE4PilotExperimentTest {
     private static final Path DEFAULT_OUTPUT_ROOT = Path.of(
             "target", "experiments", "results", "pilot"
     );
-    private static final String EXPERIMENTAL_BASELINE_COMMIT = "e08f8c1";
+    private static final String EXPERIMENTAL_BASELINE_COMMIT = "773ddf3";
 
     @Test
     void preparationMetricsUseMeasuredObservationDenominator() {

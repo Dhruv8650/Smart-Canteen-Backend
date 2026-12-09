@@ -75,7 +75,7 @@ public final class ExperimentResultWriter {
         summaryValue.put("warmupOrders", workload.warmupOrders());
         summaryValue.put("measuredOrders", workload.measuredOrders());
         summaryValue.put("sourceCommit", workload.sourceCommit());
-        summaryValue.put("experimentalBaselineCommit", "e08f8c1");
+        summaryValue.put("experimentalBaselineCommit", "773ddf3");
         summaryValue.put("experimentalSourceState", "UNCOMMITTED_WORKTREE");
         summaryValue.put("workloadSchemaVersion", workload.schemaVersion());
         Map<String, Object> resourceMetrics = new LinkedHashMap<>();
@@ -167,7 +167,7 @@ public final class ExperimentResultWriter {
         manifestValue.put("seed", workload.seed());
         manifestValue.put("model", replay.model().name());
         manifestValue.put("sourceCommit", workload.sourceCommit());
-        manifestValue.put("experimentalBaselineCommit", "e08f8c1");
+        manifestValue.put("experimentalBaselineCommit", "773ddf3");
         manifestValue.put("experimentalSourceState", "UNCOMMITTED_WORKTREE");
         manifestValue.put("generatorSchemaVersion", workload.schemaVersion());
         manifestValue.put("warmupOrders", workload.warmupOrders());

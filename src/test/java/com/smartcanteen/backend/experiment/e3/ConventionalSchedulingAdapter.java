@@ -61,6 +61,15 @@ public final class ConventionalSchedulingAdapter
             byOrder.computeIfAbsent(input.orderId(), ignored -> new ArrayList<>())
                     .add(input);
         }
+        Set<String> completed = completedItems == null
+                ? Set.of()
+                : completedItems;
+        byOrder.entrySet().removeIf(entry ->
+                !entry.getValue().isEmpty()
+                        && entry.getValue().stream().allMatch(input ->
+                        completed.contains(input.orderItemId())
+                )
+        );
 
         List<OrderEntry> entries = new ArrayList<>();
         for (Map.Entry<String, List<ExperimentWorkload.SchedulingInput>> entry
