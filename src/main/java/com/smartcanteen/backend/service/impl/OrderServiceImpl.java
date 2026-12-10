@@ -132,13 +132,7 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private Optional<Order> findOrderForStatusChange(Long orderId) {
-
-        if (taskExecutionService.isEnabled()) {
-
-            return orderRepository.findByIdForUpdate(orderId);
-        }
-
-        return orderRepository.findById(orderId);
+        return orderRepository.findByIdForUpdate(orderId);
     }
 
     @Override

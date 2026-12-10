@@ -7,6 +7,7 @@ import com.smartcanteen.backend.exception.GlobalExceptionHandler;
 import com.smartcanteen.backend.repository.KitchenTaskExecutionRepository;
 import com.smartcanteen.backend.repository.OrderRepository;
 import com.smartcanteen.backend.security.*;
+import com.smartcanteen.backend.config.JwtProperties;
 import com.smartcanteen.backend.service.CanteenService;
 import com.smartcanteen.backend.service.JwtService;
 import com.smartcanteen.backend.service.OrderService;
@@ -60,6 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         CustomAccessDeniedHandler.class,
         JwtAuthenticationFilter.class,
         ScannerSessionFilter.class,
+        JwtProperties.class,
         JwtService.class,
         KitchenTaskExecutionApiTest.ExecutionConfiguration.class
 })
