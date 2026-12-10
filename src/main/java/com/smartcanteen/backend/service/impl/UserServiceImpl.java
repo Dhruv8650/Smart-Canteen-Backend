@@ -40,11 +40,11 @@ public class UserServiceImpl implements UserService {
     @Override
     public User registerUser(RegisterRequestDTO request) {
 
-        log.info("Registering user with email: {}", request.getEmail());
+        log.info("Registering user");
 
         //  Check existing user
         if (userRepository.findByEmail(request.getEmail()).isPresent()) {
-            log.warn("Registration failed - email already exists: {}", request.getEmail());
+            log.warn("Registration failed - email already exists");
             throw new EmailAlreadyExistException("Email already exists");
         }
 
@@ -65,11 +65,11 @@ public class UserServiceImpl implements UserService {
         //  Send OTP asynchronously
         CompletableFuture.runAsync(() -> {
             try {
-                log.info("Sending OTP to {}", savedUser.getEmail());
+                log.info("Sending registration OTP");
                 sendOtp(savedUser.getEmail(), OtpType.VERIFY_EMAIL);
                 log.info("OTP sent successfully");
             } catch (Exception e) {
-                log.error("OTP send failed: {}", e.getMessage());
+                log.error("OTP send failed");
             }
         });
 
@@ -82,16 +82,16 @@ public class UserServiceImpl implements UserService {
     @Override
     public AuthResponseDTO login(String email, String password) {
 
-        log.info("Login attempt for email: {}", email);
+        log.info("Login attempt");
 
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> {
-                    log.error("Login failed - user not found: {}", email);
+                    log.error("Login failed - user not found");
                     return new UserNotFoundException("User not found");
                 });
 
         if (!passwordEncoder.matches(password, user.getPassword())) {
-            log.warn("Login failed - invalid credentials for email: {}", email);
+            log.warn("Login failed - invalid credentials");
             throw new InvalidCredentialsException("Invalid credentials");
         }
 
@@ -103,7 +103,7 @@ public class UserServiceImpl implements UserService {
         if ((user.getRole() == Role.MANAGER || user.getRole() == Role.KITCHEN)
                 && canteenService.getCanteen().getStatus() == CanteenStatus.CLOSED) {
 
-            log.warn("Login blocked - canteen closed for {}", email);
+            log.warn("Login blocked - canteen closed");
             throw new RuntimeException("Canteen is closed. Login not allowed.");
         }
 
@@ -114,7 +114,7 @@ public class UserServiceImpl implements UserService {
         // STORE REFRESH TOKEN IN REDIS
         tokenBlacklistService.storeRefreshToken(user.getEmail(), refreshToken);
 
-        log.info("Tokens generated for user: {}", email);
+        log.info("Authentication tokens generated");
 
         UserResponseDTO userDTO = new UserResponseDTO(
                 user.getId(),
@@ -123,7 +123,7 @@ public class UserServiceImpl implements UserService {
                 user.getRole(),
                 user.isActive());
 
-        log.info("Login successful for user: {}", email);
+        log.info("Login successful");
 
         return new AuthResponseDTO(accessToken, refreshToken, userDTO);
     }
@@ -163,7 +163,7 @@ public class UserServiceImpl implements UserService {
     @Override
     public void sendOtp(String email, OtpType type) {
 
-        log.info("Generating OTP for {}", email);
+        log.info("Generating OTP");
 
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> new UserNotFoundException("User not found"));
@@ -209,12 +209,12 @@ public class UserServiceImpl implements UserService {
         </div>
         """.formatted(otp);
 
-        log.info("Sending email to {}", email);
+        log.info("Sending OTP email");
 
         //  SEND HTML (NOT plain text)
         emailService.sendEmail(email, subject, body);
 
-        log.info("Email sent to {}", email);
+        log.info("OTP email sent");
     }
 
     @Override
@@ -227,9 +227,9 @@ public class UserServiceImpl implements UserService {
         CompletableFuture.runAsync(() -> {
             try {
                 sendOtp(email, OtpType.RESET_PASSWORD);
-                log.info("Reset OTP sent to {}", email);
+                log.info("Reset OTP sent");
             } catch (Exception e) {
-                log.error("Reset OTP failed: {}", e.getMessage());
+                log.error("Reset OTP failed");
             }
         });
     }
@@ -239,8 +239,6 @@ public class UserServiceImpl implements UserService {
 
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> new UserNotFoundException("User not found"));
-        System.out.println("EMAIL: " + email);
-
         if (user.getOtpAttempts() >= 3) {
             throw new IllegalStateException("Maximum OTP attempts exceeded");
         }
@@ -297,14 +295,10 @@ public class UserServiceImpl implements UserService {
     @Override
     public void resendOtp(String email, OtpType type) {
 
-        System.out.println(" RESEND OTP CALLED: " + email + " TYPE: " + type);
-
         try {
 
             User user = userRepository.findByEmail(email)
                     .orElseThrow(() -> new RuntimeException("User not found"));
-
-            System.out.println(" USER FOUND: " + user.getEmail());
 
             //  Prevent spam
             if (user.getLastOtpSentAt() != null &&
@@ -340,15 +334,10 @@ public class UserServiceImpl implements UserService {
 
             userRepository.save(user);
 
-            System.out.println(" SENDING EMAIL...");
-
             emailService.sendEmail(email, subject, message);
 
-            System.out.println(" OTP SENT SUCCESSFULLY");
-
         } catch (Exception e) {
-            System.out.println(" ERROR IN RESEND OTP:");
-            e.printStackTrace();
+            log.error("OTP resend failed");
             throw e;
         }
     }

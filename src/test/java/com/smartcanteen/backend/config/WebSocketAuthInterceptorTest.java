@@ -4,6 +4,7 @@ import com.smartcanteen.backend.entity.Role;
 import com.smartcanteen.backend.entity.User;
 import com.smartcanteen.backend.repository.UserRepository;
 import com.smartcanteen.backend.service.JwtService;
+import com.smartcanteen.backend.service.TokenBlacklistService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,11 +34,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import com.smartcanteen.backend.security.TokenRevocationUnavailableException;
 
 class WebSocketAuthInterceptorTest {
 
     private JwtService jwtService;
     private UserRepository users;
+    private TokenBlacklistService tokenBlacklistService;
     private WebSocketAuthInterceptor interceptor;
     private MessageChannel channel;
 
@@ -45,7 +48,12 @@ class WebSocketAuthInterceptorTest {
     void setUp() {
         jwtService = mock(JwtService.class);
         users = mock(UserRepository.class);
-        interceptor = new WebSocketAuthInterceptor(jwtService, users);
+        tokenBlacklistService = mock(TokenBlacklistService.class);
+        interceptor = new WebSocketAuthInterceptor(
+                jwtService,
+                users,
+                tokenBlacklistService
+        );
         channel = mock(MessageChannel.class);
     }
 
@@ -99,6 +107,33 @@ class WebSocketAuthInterceptorTest {
                 BadCredentialsException.class,
                 () -> interceptor.preSend(
                         connectMessage("expired", new HashMap<>()),
+                        channel
+                )
+        );
+    }
+
+    @Test
+    void revokedConnectTokenIsRejected() {
+        when(tokenBlacklistService.isBlacklisted("revoked")).thenReturn(true);
+
+        assertThrows(
+                BadCredentialsException.class,
+                () -> interceptor.preSend(
+                        connectMessage("revoked", new HashMap<>()),
+                        channel
+                )
+        );
+    }
+
+    @Test
+    void unavailableRevocationStoreDoesNotAuthenticateConnection() {
+        when(tokenBlacklistService.isBlacklisted("unavailable"))
+                .thenThrow(new TokenRevocationUnavailableException());
+
+        assertThrows(
+                AuthenticationCredentialsNotFoundException.class,
+                () -> interceptor.preSend(
+                        connectMessage("unavailable", new HashMap<>()),
                         channel
                 )
         );

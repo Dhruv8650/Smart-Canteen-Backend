@@ -1,12 +1,12 @@
 package com.smartcanteen.backend.service.impl;
 
+import com.smartcanteen.backend.security.TokenRevocationUnavailableException;
 import com.smartcanteen.backend.service.TokenBlacklistService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.security.PrivilegedAction;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -26,19 +26,20 @@ public class TokenBlacklistServiceImpl  implements TokenBlacklistService {
                     "true",
                     1, TimeUnit.DAYS // token expiry time
             );
-        }catch (Exception e){
-            log.warn("Redis not available, skipping blacklist");
+        } catch (Exception exception) {
+            log.error("Redis token revocation operation unavailable");
+            throw new TokenRevocationUnavailableException();
         }
     }
 
 
     @Override
     public boolean isBlacklisted(String token) {
-        try{
-            return redisTemplate.hasKey(BLACKLIST_PREFIX+token);
-        }catch(Exception e){
-            log.warn("Redis not available, skipping check");
-            return  false;
+        try {
+            return Boolean.TRUE.equals(redisTemplate.hasKey(BLACKLIST_PREFIX + token));
+        } catch (Exception exception) {
+            log.error("Redis token revocation operation unavailable");
+            throw new TokenRevocationUnavailableException();
         }
     }
 
@@ -49,8 +50,9 @@ public class TokenBlacklistServiceImpl  implements TokenBlacklistService {
                     refreshToken,
                     12, TimeUnit.HOURS
             );
-        } catch (Exception e) {
-            log.warn("Redis not available, skipping refresh token store");
+        } catch (Exception exception) {
+            log.error("Redis refresh-token operation unavailable");
+            throw new TokenRevocationUnavailableException();
         }
     }
 
@@ -58,17 +60,18 @@ public class TokenBlacklistServiceImpl  implements TokenBlacklistService {
         try {
             Object stored = redisTemplate.opsForValue().get(REFRESH_PREFIX + email);
             return stored != null && stored.equals(token);
-        } catch (Exception e) {
-            log.warn("Redis not available, skipping refresh validation");
-            return false;
+        } catch (Exception exception) {
+            log.error("Redis refresh-token operation unavailable");
+            throw new TokenRevocationUnavailableException();
         }
     }
 
     public void deleteRefreshToken(String email) {
         try {
             redisTemplate.delete(REFRESH_PREFIX + email);
-        } catch (Exception e) {
-            log.warn("Redis not available, skipping refresh delete");
+        } catch (Exception exception) {
+            log.error("Redis refresh-token operation unavailable");
+            throw new TokenRevocationUnavailableException();
         }
     }
 

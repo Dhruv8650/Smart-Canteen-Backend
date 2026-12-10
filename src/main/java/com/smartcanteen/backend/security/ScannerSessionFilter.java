@@ -26,8 +26,6 @@ public class ScannerSessionFilter extends OncePerRequestFilter {
                                     FilterChain filterChain)
             throws ServletException, IOException {
 
-        System.out.println(" Scanner filter HIT: " + request.getServletPath());
-
         String path = request.getServletPath();
 
         // Only apply to verify endpoint

@@ -3,7 +3,9 @@ package com.smartcanteen.backend.config;
 import com.smartcanteen.backend.entity.Role;
 import com.smartcanteen.backend.entity.User;
 import com.smartcanteen.backend.repository.UserRepository;
+import com.smartcanteen.backend.security.TokenRevocationUnavailableException;
 import com.smartcanteen.backend.service.JwtService;
+import com.smartcanteen.backend.service.TokenBlacklistService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
@@ -47,6 +49,7 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
 
     private final JwtService jwtService;
     private final UserRepository userRepository;
+    private final TokenBlacklistService tokenBlacklistService;
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
@@ -97,6 +100,10 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
         }
 
         try {
+            if (tokenBlacklistService.isBlacklisted(token)) {
+                throw new BadCredentialsException("Invalid or expired token");
+            }
+
             String email = jwtService.extractEmail(token);
             if (email == null || email.isBlank()) {
                 throw new BadCredentialsException("Token subject is missing");
@@ -124,6 +131,10 @@ public class WebSocketAuthInterceptor implements ChannelInterceptor {
             if (sessionAttributes != null) {
                 sessionAttributes.put("user", authentication);
             }
+        } catch (TokenRevocationUnavailableException exception) {
+            throw new AuthenticationCredentialsNotFoundException(
+                    "Authentication service unavailable"
+            );
         } catch (BadCredentialsException exception) {
             throw exception;
         } catch (RuntimeException exception) {

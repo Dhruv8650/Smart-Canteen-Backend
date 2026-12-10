@@ -1,6 +1,7 @@
 package com.smartcanteen.backend.exception;
 
 import com.smartcanteen.backend.dto.common.ErrorResponse;
+import com.smartcanteen.backend.security.TokenRevocationUnavailableException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -111,6 +112,18 @@ public class GlobalExceptionHandler {
         return buildResponse(ex, HttpStatus.BAD_REQUEST, request);
     }
 
+    @ExceptionHandler(TokenRevocationUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleTokenRevocationUnavailable(
+            TokenRevocationUnavailableException ex,
+            HttpServletRequest request) {
+
+        return buildResponse(
+                new IllegalStateException("Authentication dependency unavailable"),
+                HttpStatus.SERVICE_UNAVAILABLE,
+                request
+        );
+    }
+
 
     //  FINAL FALLBACK
     @ExceptionHandler(Exception.class)
@@ -118,7 +131,11 @@ public class GlobalExceptionHandler {
             Exception ex,
             HttpServletRequest request) {
 
-        return buildResponse(ex, HttpStatus.INTERNAL_SERVER_ERROR, request);
+        return buildResponse(
+                new IllegalStateException("Internal server error"),
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                request
+        );
     }
 
     //  COMMON METHOD

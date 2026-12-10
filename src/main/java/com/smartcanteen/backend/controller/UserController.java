@@ -12,6 +12,7 @@ import com.smartcanteen.backend.entity.User;
 import com.smartcanteen.backend.service.JwtService;
 import com.smartcanteen.backend.service.TokenBlacklistService;
 import com.smartcanteen.backend.service.UserService;
+import com.smartcanteen.backend.security.TokenRevocationUnavailableException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -166,7 +167,6 @@ public class UserController {
     public ResponseEntity<?> refreshToken(@RequestBody Map<String, String> request) {
 
         String refreshToken = request.get("refreshToken");
-        System.out.println("REFRESH TOKEN RECEIVED: " + refreshToken);
 
         if (refreshToken == null || refreshToken.isEmpty()) {
             throw new IllegalArgumentException("Refresh token is required");
@@ -174,7 +174,6 @@ public class UserController {
 
         try {
             String email = jwtService.extractEmail(refreshToken);
-            System.out.println("EMAIL FROM REFRESH: " + email);
 
             // VALIDATE FROM REDIS
             if (!tokenBlacklistService.isValidRefreshToken(email, refreshToken)) {
@@ -185,7 +184,9 @@ public class UserController {
 
             return ResponseEntity.ok(Map.of("accessToken", newAccessToken));
 
-        } catch (Exception e) {
+        } catch (TokenRevocationUnavailableException exception) {
+            throw exception;
+        } catch (Exception exception) {
             throw new IllegalArgumentException("Invalid or expired refresh token");
         }
     }

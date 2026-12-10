@@ -42,8 +42,6 @@ public class OAuth2SuccessHandler implements AuthenticationSuccessHandler {
             throw new RuntimeException("Email not found from Google");
         }
 
-        System.out.println("GOOGLE LOGIN SUCCESS: " + email);
-
         String normalizedEmail = email.trim().toLowerCase();
 
         User user = userRepository.findByEmail(normalizedEmail)
@@ -73,8 +71,6 @@ public class OAuth2SuccessHandler implements AuthenticationSuccessHandler {
         String redirectUrl = frontendUrl
                 + "/oauth-success?token=" + accessToken
                 + "&refreshToken=" + refreshToken;
-
-        System.out.println("FINAL REDIRECT: " + redirectUrl);
 
         response.sendRedirect(redirectUrl);
     }

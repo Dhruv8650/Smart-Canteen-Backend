@@ -2,6 +2,7 @@ package com.smartcanteen.backend.service.impl;
 
 import com.smartcanteen.backend.service.EmailService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -13,6 +14,7 @@ import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class EmailServiceImpl implements EmailService {
 
     @Value("${brevo.api.key}")
@@ -49,18 +51,14 @@ public class EmailServiceImpl implements EmailService {
                 new HttpEntity<>(requestBody, headers);
 
         try {
-            System.out.println(" Sending email via Brevo API...");
-
             ResponseEntity<String> response = restTemplate.postForEntity(
                     url,
                     request,
                     String.class
             );
 
-            System.out.println(" Email sent: " + response.getStatusCode());
-
         } catch (Exception e) {
-            System.out.println(" EMAIL ERROR: " + e.getMessage());
+            log.error("Email delivery failed");
             throw new RuntimeException("Email sending failed", e); // 🔥 important
         }
     }
